@@ -17,7 +17,7 @@ directly, and raw-input games.
 No drivers, no firmware flashing, no kernel patch. Stopping the daemon releases
 the physical keyboard immediately and leaves the system exactly as it was.
 
-> **Version 1.2.0**, Linux (evdev + uinput) · C11 daemon, no runtime
+> **Version 1.2.1**, Linux (evdev + uinput) · C11 daemon, no runtime
 > dependencies · optional Python 3 heatmap · MIT licensed · fully offline.
 >
 > Linux fork landing page: [`../README.md`](../README.md). Upstream Windows/macOS
@@ -182,6 +182,7 @@ Every setting has a command-line override; `./build/g915fix --help` lists them.
 | `led_sync` | `true` | Mirror the lock-key LEDs to the physical keyboard. |
 | `keyboard_only` | `true` | Name-matched devices need a space bar before they are attached. |
 | `log_level` | `info` | `error`, `warn`, `info` or `debug`. |
+| `stats_file` | `none` | Live dashboard stats: `none` (off), `auto` (tmpfs runtime path), or a path. |
 
 Key names are the Linux `input-event-codes` names, case-insensitive, with or
 without the `KEY_` prefix: `SPACE`, `KEY_SPACE`, `LEFTCTRL`, `F1`, `BTN_LEFT`,
@@ -306,14 +307,22 @@ itself stays dependency-free.
 
 ### Live dashboard
 
-The daemon also writes a cumulative live stats file, and `--serve` turns it into
-a page that updates the G915X photo, totals and table every 500 ms:
+The live dashboard is opt-in. Enable the daemon's stats file only while you want
+it; the default is off and the filter/static report do not need it:
 
 ```bash
-sudo ./install.sh          # 1.2.0; restarts the service and creates the stats file
+sudo ./install.sh
+sudoedit /etc/g915fix.conf       # add: stats_file = auto
+sudo systemctl restart g915fix
 python3 tools/g915heatmap.py --serve --open
 # http://127.0.0.1:8787/
 ```
+
+`stats_file = auto` uses the tmpfs runtime path (`/run/g915fix/stats.json` as
+root, `$XDG_RUNTIME_DIR/g915fix/stats.json` as a user), so it does not write to
+the SSD. `none` (the default) disables it; a custom path writes there. The
+daemon heartbeats every five seconds while enabled, so the page can distinguish
+"running but quiet" from "stopped".
 
 | Option | Purpose |
 | --- | --- |
@@ -371,9 +380,10 @@ the service must be at `log_level = info` or `debug` and must have filtered
 something. Check `journalctl -u g915fix -n 20`; after changing the config, restart
 the service.
 
-**The live dashboard says it is waiting for stats.** You are running a daemon
-older than 1.2.0, or it is not running. `sudo ./install.sh` and then rerun
-`--serve`. The live stats file is independent of `log_level`.
+**The live dashboard says it is waiting for stats.** Enable it with
+`stats_file = auto` in `/etc/g915fix.conf`, restart g915fix, and rerun
+`--serve`. The default is off; the live stats file is independent of
+`log_level`.
 
 **The live dashboard says its stats are stale.** The daemon is not running (its
 5-second heartbeat stopped). Check `systemctl status g915fix`.

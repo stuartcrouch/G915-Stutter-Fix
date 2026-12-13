@@ -9,7 +9,7 @@ state machine, and forwards the surviving events through a `uinput` clone.
 Because it works at the evdev layer, it filters **below X11, Wayland, Proton/Wine,
 the console and raw-input games** — not just one session's user-mode input.
 
-> **Linux 1.2.0** · C11 daemon, no runtime dependencies · optional Python 3
+> **Linux 1.2.1** · C11 daemon, no runtime dependencies · optional Python 3
 > heatmap · MIT licensed · fully offline
 >
 > Fork: `stuartcrouch/G915-Stutter-Fix`, branch **`linux`** (default) ·
@@ -50,8 +50,8 @@ the fork can rebase on upstream and the port can be proposed upstream later.
 - Filters only the keyboard interface of a G915/G915X by default — not its mouse,
   consumer-control or system-control siblings.
 - Ships a systemd system service (covers the login screen), a per-user service,
-  a CLI (`--list`, `--monitor`), a **live heatmap dashboard** and a static
-  heatmap report with the full journal history.
+  a CLI (`--list`, `--monitor`), an optional **live heatmap dashboard** and a
+  static heatmap report with the full journal history.
 
 ## Install
 
@@ -236,16 +236,22 @@ The photo and key map come from `KeyboardHeatmap/Assets` in the repository; use
 
 #### Live dashboard
 
-Version 1.2.0 also writes a small cumulative stats file (`/run/g915fix/stats.json`
-for the system service, `$XDG_RUNTIME_DIR/g915fix/stats.json` for a per-user
-service). `--serve` turns it into a live page whose photo overlays, totals and
-table update twice a second:
+The live dashboard is **opt-in**, because it is a diagnostic, not part of the
+filter. Enable its stats file only while you want it:
 
 ```bash
-sudo ./install.sh          # installs/restarts 1.2.0; creates the stats file
+sudo ./install.sh
+sudoedit /etc/g915fix.conf       # add: stats_file = auto
+sudo systemctl restart g915fix
 python3 tools/g915heatmap.py --serve --open
 # http://127.0.0.1:8787/
 ```
+
+`stats_file = auto` uses the tmpfs runtime path (`/run/g915fix/stats.json` for
+the system service, `$XDG_RUNTIME_DIR/g915fix/stats.json` for a per-user service),
+so even enabled it does not write to the SSD. The default is `none`: no stats
+file and no writes. A custom path writes there (and does reach the disk); the
+static report needs no stats file at all.
 
 - The live page counts events since the **service started**; restarting the
   service resets it. Use the static report for the full journal history and the
@@ -279,6 +285,7 @@ systemctl --user restart g915fix      # user
 | `led_sync` | `true` | Mirror the lock-key LEDs to the physical keyboard. |
 | `keyboard_only` | `true` | Name-matched devices need a space bar before they are attached. |
 | `log_level` | `info` | `error`, `warn`, `info` or `debug`. |
+| `stats_file` | `none` | Live stats for the dashboard: `none`, `auto` (tmpfs runtime path), or a path. |
 
 Key names are the Linux `input-event-codes` names, case-insensitive, with or
 without the `KEY_` prefix (`SPACE`, `KEY_SPACE`, `LEFTCTRL`, `F1`, `BTN_LEFT`,
@@ -405,7 +412,7 @@ More detail: [`linux/README.md`](linux/README.md).
 
 - Fork: <https://github.com/stuartcrouch/G915-Stutter-Fix>
 - Default branch: `linux`
-- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`, `linux-v1.2.0`
+- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`, `linux-v1.2.0`, `linux-v1.2.1`
 - Upstream: <https://github.com/lucduguaysita/G915-Stutter-Fix> (`main` is the
   Windows/macOS project)
 - No upstream PR has been opened yet. The Linux port is all new files under

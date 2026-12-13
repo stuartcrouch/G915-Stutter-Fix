@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [Linux 1.2.1] - 2026-12-13
+
+### Changed
+- **Live stats are opt-in.** `stats_file` now defaults to `none`, so the daemon
+  writes no stats file unless the live heatmap dashboard is wanted. Enable it
+  with `stats_file = auto`; that uses the tmpfs runtime path
+  (`/run/g915fix/stats.json` or `$XDG_RUNTIME_DIR/g915fix/stats.json`), so even
+  enabled it does not wear the SSD. A custom path writes there, and the static
+  heatmap report continues to use the journal summaries without any stats file.
+
 ## [Linux 1.2.0] - 2026-12-13
 
 ### Added

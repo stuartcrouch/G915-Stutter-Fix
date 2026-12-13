@@ -52,6 +52,7 @@ int main(void)
         "threshold.SPACE = 60\n"
         "threshold.Mouse = 33\n"
         "burst_bypass = true\n"
+        "stats_file = auto\n"
         "led_sync = false\n"
         "keyboard_only = false\n"
         "log_level = debug\n";
@@ -80,6 +81,7 @@ int main(void)
     CHECK(strcmp(cfg.thresholds[1].token, "Mouse") == 0);
     CHECK(cfg.thresholds[1].ms == 33.0);
     CHECK(cfg.burst_bypass);
+    CHECK(strcmp(cfg.stats_file, "auto") == 0);
     CHECK(!cfg.led_sync);
     CHECK(!cfg.keyboard_only);
     CHECK(cfg.level == LOG_DEBUG);
@@ -91,6 +93,7 @@ int main(void)
     config_init(&cfg);
     CHECK(config_load(&cfg, "/tmp/g915fix-does-not-exist", false));
     CHECK(cfg.exclude_count == 2);
+    CHECK(strcmp(cfg.stats_file, "none") == 0);
     config_free(&cfg);
 
     unlink(path);

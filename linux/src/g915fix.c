@@ -36,7 +36,7 @@
 #include "keynames.h"
 #include "log.h"
 
-#define G915FIX_VERSION "1.2.0"
+#define G915FIX_VERSION "1.2.1"
 #define ORIGINAL_VERSION "3.4.0"
 
 #define MAX_PROXIES 8
@@ -660,10 +660,14 @@ static bool ensure_parent_directory(const char *path, mode_t mode)
 static bool resolve_stats_path(runtime *rt, char *out, size_t out_len)
 {
     const char *configured = rt->cfg.stats_file;
-    if (configured != NULL && configured[0] != '\0') {
-        if (strcasecmp(configured, "none") == 0 || strcasecmp(configured, "off") == 0) {
-            return false;
-        }
+    if (configured == NULL || configured[0] == '\0' ||
+        strcasecmp(configured, "none") == 0 ||
+        strcasecmp(configured, "off") == 0) {
+        return false;
+    }
+
+    // "auto" is the tmpfs runtime path; anything else is an explicit path.
+    if (strcasecmp(configured, "auto") != 0) {
         snprintf(out, out_len, "%s", configured);
         return true;
     }
@@ -784,7 +788,8 @@ static void start_stats(runtime *rt)
 {
     rt->stats_started = time(NULL);
     if (!resolve_stats_path(rt, rt->stats_path, sizeof(rt->stats_path))) {
-        log_msg(LOG_DEBUG, "live stats disabled by config");
+        log_msg(LOG_INFO,
+                "live stats disabled; set stats_file = auto for the live heatmap");
         return;
     }
 
@@ -1610,8 +1615,8 @@ static void print_usage(FILE *stream)
             "  --mode MODE          repress (default) or release\n"
             "  --threshold MS       debounce window in milliseconds (default: 28)\n"
             "  --exclude LIST       comma-separated keys never filtered\n"
-            "  --stats-file PATH    write live key counts here (default: auto)\n"
-            "  --no-stats           do not write the live stats file\n"
+            "  --stats-file PATH    live heatmap stats file (default: off; auto = tmpfs)\n"
+            "  --no-stats           do not write the live stats file (the default)\n"
             "  --burst-bypass       pass machine-speed bursts (YubiKey and similar)\n"
             "  --led, --no-led      mirror CapsLock/NumLock LEDs (default: on)\n"
             "  --any-keyboard       also attach matching devices without a space bar\n"

@@ -114,7 +114,7 @@ void config_init(config *c)
     c->mode = FILTER_MODE_REPRESS;
     c->threshold_ms = 28.0;
     c->match = xstrdup("G915");
-    c->stats_file = xstrdup("");
+    c->stats_file = xstrdup("none");
     c->led_sync = true;
     c->keyboard_only = true;
     c->level = LOG_INFO;

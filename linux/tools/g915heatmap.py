@@ -515,8 +515,9 @@ def stats_payload(path: Path, index: Dict[str, dict]) -> dict:
     if stats is None:
         missing = error == "missing"
         hint = (
-            f"Waiting for live stats at {path}. Install or restart g915fix 1.2.0 "
-            "(sudo ./install.sh), or pass --stats-file PATH."
+            f"Waiting for live stats at {path}. Enable them with "
+            "stats_file = auto in /etc/g915fix.conf and restart g915fix "
+            "(sudo systemctl restart g915fix), or pass --stats-file PATH."
             if missing
             else f"Cannot read {path}: {error}"
         )
@@ -912,8 +913,8 @@ def serve(args: argparse.Namespace) -> int:
     print(f"Live heatmap: {url}")
     print(f"Stats file:   {stats_path}")
     if not stats_path.is_file():
-        print("Waiting for live stats. Install/restart g915fix 1.2.0 "
-              "(sudo ./install.sh), or pass --stats-file PATH.")
+        print("Waiting for live stats. Enable stats_file = auto in "
+              "/etc/g915fix.conf and restart g915fix, or pass --stats-file PATH.")
     print("Ctrl+C to stop.")
 
     if args.open:

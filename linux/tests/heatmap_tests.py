@@ -203,7 +203,7 @@ class HeatmapTests(unittest.TestCase):
             payload = heatmap.stats_payload(Path(directory) / "missing.json", index)
         self.assertFalse(payload["ok"])
         self.assertTrue(payload["missing"])
-        self.assertIn("Install", payload["hint"])
+        self.assertIn("stats_file", payload["hint"])
 
     def test_live_html(self):
         page = heatmap.render_live_html(self._live_keymap())
