@@ -17,7 +17,7 @@ directly, and raw-input games.
 No drivers, no firmware flashing, no kernel patch. Stopping the daemon releases
 the physical keyboard immediately and leaves the system exactly as it was.
 
-> **Version 1.0.0**, Linux (evdev + uinput) · C11, no runtime dependencies ·
+> **Version 1.0.1**, Linux (evdev + uinput) · C11, no runtime dependencies ·
 > MIT licensed · fully offline.
 >
 > Windows: the repository root. macOS: [`../macos/README.md`](../macos/README.md).
@@ -52,7 +52,7 @@ This builds the daemon and installs:
 | `/usr/local/bin/g915fix` | the daemon |
 | `/etc/g915fix.conf` | configuration (never overwritten on upgrade) |
 | `/etc/systemd/system/g915fix.service` | starts at boot, before the display manager |
-| `/etc/udev/rules.d/99-g915fix.rules` | lets the seat user use `uinput` for manual runs |
+| `/etc/udev/rules.d/99-g915fix.rules` | lets the seat user use `uinput` and open the virtual keyboards |
 | `/etc/modules-load.d/uinput.conf` | loads `uinput` at boot |
 
 The service starts immediately. It covers the display-manager login screen as
@@ -311,8 +311,16 @@ make test
 - `proxy_test` creates a synthetic G915 keyboard with `uinput`, runs the real
   daemon against it, and checks the forwarded stream for chatter suppression,
   clean taps, CapsLock exclusion, LED mirroring and `BlockRelease` timing. It
-  grabs its own virtual device first, so a test can never type into the
-  desktop. It skips if `/dev/uinput` is unavailable.
+  also creates a second, non-matching keyboard and asserts the daemon leaves it
+  alone, which pins the name-selection rule. It grabs its own virtual device
+  first, so a test can never type into the desktop. It skips (exit 0) if
+  `/dev/uinput` is unavailable, or if the user cannot open the event nodes it
+  creates; run it as root or from a user in the `input` group for the full
+  check:
+
+  ```bash
+  sudo ./build/proxy_test ./build/g915fix
+  ```
 
 On a machine whose running kernel cannot load `uinput` (typically right after a
 kernel update, before rebooting), run the same test in a throwaway VM:

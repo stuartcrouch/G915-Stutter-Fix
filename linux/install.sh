@@ -72,7 +72,8 @@ if [ "$MODE" = "user" ]; then
     if command -v systemctl >/dev/null 2>&1 &&
        systemctl --user show-environment >/dev/null 2>&1; then
         systemctl --user daemon-reload
-        systemctl --user enable --now g915fix.service
+        systemctl --user enable g915fix.service
+        systemctl --user restart g915fix.service
         echo
         echo "g915fix user service installed and started."
         echo "  systemctl --user status g915fix"
@@ -92,6 +93,10 @@ if [ "$MODE" = "user" ]; then
         warn "Install the udev rule (sudo install -m 644 99-g915fix.rules /etc/udev/rules.d/)"
         warn "and/or make sure the uinput module is loaded (sudo modprobe uinput)."
     fi
+    warn "for LED mirroring, install the udev rule once (it also grants access to"
+    warn "the virtual keyboard):"
+    warn "  sudo install -m 644 $HERE/99-g915fix.rules /etc/udev/rules.d/99-g915fix.rules"
+    warn "  sudo udevadm control --reload-rules"
     echo
     echo "Note: a user service starts after you log in, so the display-manager"
     echo "login screen is not filtered. Use the system install for that."
@@ -124,11 +129,13 @@ else
     if command -v udevadm >/dev/null 2>&1; then
         udevadm control --reload-rules 2>/dev/null || true
         udevadm trigger --name-match=uinput 2>/dev/null || true
+        udevadm trigger --subsystem-match=input --action=change 2>/dev/null || true
     fi
 
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload
-        systemctl enable --now g915fix.service
+        systemctl enable g915fix.service
+        systemctl restart g915fix.service
         sleep 1
         systemctl --no-pager --lines=8 status g915fix.service || true
         echo

@@ -36,7 +36,7 @@
 #include "keynames.h"
 #include "log.h"
 
-#define G915FIX_VERSION "1.0.0"
+#define G915FIX_VERSION "1.0.1"
 #define ORIGINAL_VERSION "3.4.0"
 
 #define MAX_PROXIES 8
@@ -840,6 +840,16 @@ static enum create_result create_proxy(runtime *rt, const char *path, int *error
         return CREATE_SKIP;
     }
 
+    // With no explicit `device` settings, only attach a name-matched device.
+    // config_matches_device() returns true until the name is known, so this is
+    // the one place the match is enforced. Without it the daemon would grab
+    // every keyboard on the machine, not just the G915.
+    if (rt->cfg.device_count == 0 &&
+        strcasestr(p->name, rt->cfg.match) == NULL) {
+        proxy_destroy(p);
+        return CREATE_SKIP;
+    }
+
     bool keyboard = device_is_keyboard(fd);
     if (rt->cfg.keyboard_only && rt->cfg.device_count == 0 && !keyboard) {
         proxy_destroy(p);
@@ -1302,7 +1312,9 @@ static int run_monitor(runtime *rt)
                    ? "  (releases are shown as 'defer' by design)"
                    : "");
     }
-    printf("This only observes; it does not grab or block anything. Ctrl+C to stop.\n\n");
+    printf("This only observes; it does not grab or block anything. Ctrl+C to stop.\n");
+    printf("If nothing appears, stop g915fix first: a running service grabs the\n");
+    printf("keyboard, and a grabbed device produces no events for this monitor.\n\n");
     fflush(stdout);
 
     uint64_t started = now_ns();

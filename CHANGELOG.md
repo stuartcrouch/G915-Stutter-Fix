@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file.
 
+## [Linux 1.0.1] - 2026-12-12
+
+### Fixed
+- **Only the configured keyboard is grabbed.** The device scan opened every
+  keyboard and `create_proxy` never re-checked the device name, so with the
+  default `match = G915` the daemon attached every keyboard on the machine
+  (an ATEN KVM keyboard showed up alongside the G915). The name is now enforced
+  after `EVIOCGNAME`, before the device is grabbed. The uinput integration test
+  now creates a second, non-matching keyboard and asserts it is left free.
+- **`--monitor` no longer looks dead when the service is running.** A running
+  service grabs the keyboard, and a grabbed device produces no events for a
+  read-only monitor. The monitor now says so instead of silently showing only
+  the caller's typing.
+- **The virtual keyboards are tagged `uaccess`.** The udev rule now gives the
+  active seat user direct access to the clone's event node as well as
+  `/dev/uinput`, which makes a per-user install's LED mirroring work and lets
+  diagnostic tools open the clone.
+- **The installer restarts an already-running service.** `enable --now` leaves
+  an active unit running the old binary, so a reinstall silently did nothing
+  until the next reboot. Both installers now `enable` and `restart`.
+
 ## [Linux 1.0.0] - 2026-12-12
 
 ### Added

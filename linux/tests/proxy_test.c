@@ -27,8 +27,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define TEST_NAME "G915FIX_TEST"
-#define TEST_PHYS "uinput/g915fix-test-source"
+#define TEST_NAME "ZZTEST_KEYBOARD"
+#define TEST_PHYS "uinput/zztest-keyboard"
+#define OTHER_NAME "ZZTEST_OTHER"
+#define OTHER_PHYS "uinput/zztest-other"
 
 static int failures;
 static bool proxy_writable;
@@ -83,7 +85,7 @@ static int find_event_node(const char *sysname, char *path, size_t path_len)
     char directory[PATH_MAX];
     snprintf(directory, sizeof(directory), "/sys/devices/virtual/input/%s", sysname);
 
-    for (int attempt = 0; attempt < 100; attempt++) {
+    for (int attempt = 0; attempt < 250; attempt++) {
         DIR *dir = opendir(directory);
         if (dir != NULL) {
             struct dirent *entry;
@@ -108,10 +110,14 @@ static int find_event_node(const char *sysname, char *path, size_t path_len)
     return -1;
 }
 
-static int create_source_keyboard(char *event_path, size_t event_path_len, int *uinput_fd)
+static int create_source_keyboard(const char *name, const char *phys,
+                                  char *event_path, size_t event_path_len,
+                                  int *uinput_fd)
 {
     int fd = open("/dev/uinput", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
+        fprintf(stderr, "create_source(%s): open /dev/uinput: %s\n", name,
+                strerror(errno));
         return -1;
     }
 
@@ -120,6 +126,8 @@ static int create_source_keyboard(char *event_path, size_t event_path_len, int *
         ioctl(fd, UI_SET_EVBIT, EV_LED) < 0 ||
         ioctl(fd, UI_SET_EVBIT, EV_REP) < 0 ||
         ioctl(fd, UI_SET_MSCBIT, MSC_SCAN) < 0) {
+        fprintf(stderr, "create_source(%s): capability ioctl: %s\n", name,
+                strerror(errno));
         close(fd);
         return -1;
     }
@@ -131,7 +139,7 @@ static int create_source_keyboard(char *event_path, size_t event_path_len, int *
         (void)ioctl(fd, UI_SET_LEDBIT, code);
     }
 
-    (void)ioctl(fd, UI_SET_PHYS, TEST_PHYS);
+    (void)ioctl(fd, UI_SET_PHYS, phys);
 
     struct uinput_setup setup;
     memset(&setup, 0, sizeof(setup));
@@ -139,9 +147,15 @@ static int create_source_keyboard(char *event_path, size_t event_path_len, int *
     setup.id.vendor = 0x046d;
     setup.id.product = 0xc356;
     setup.id.version = 0x0111;
-    snprintf(setup.name, sizeof(setup.name), "%s", TEST_NAME);
+    snprintf(setup.name, sizeof(setup.name), "%s", name);
 
-    if (ioctl(fd, UI_DEV_SETUP, &setup) < 0 || ioctl(fd, UI_DEV_CREATE) < 0) {
+    if (ioctl(fd, UI_DEV_SETUP, &setup) < 0) {
+        fprintf(stderr, "create_source(%s): UI_DEV_SETUP: %s\n", name, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    if (ioctl(fd, UI_DEV_CREATE) < 0) {
+        fprintf(stderr, "create_source(%s): UI_DEV_CREATE: %s\n", name, strerror(errno));
         close(fd);
         return -1;
     }
@@ -149,6 +163,7 @@ static int create_source_keyboard(char *event_path, size_t event_path_len, int *
     char sysname[64];
     memset(sysname, 0, sizeof(sysname));
     if (ioctl(fd, UI_GET_SYSNAME(sizeof(sysname)), sysname) < 0) {
+        fprintf(stderr, "create_source(%s): UI_GET_SYSNAME: %s\n", name, strerror(errno));
         (void)ioctl(fd, UI_DEV_DESTROY);
         close(fd);
         return -1;
@@ -156,6 +171,8 @@ static int create_source_keyboard(char *event_path, size_t event_path_len, int *
 
     int event_fd = find_event_node(sysname, event_path, event_path_len);
     if (event_fd < 0) {
+        fprintf(stderr, "create_source(%s): cannot open %s's event node: %s\n", name,
+                sysname, strerror(errno));
         (void)ioctl(fd, UI_DEV_DESTROY);
         close(fd);
         return -1;
@@ -254,7 +271,7 @@ static void drain(int fd, int duration_ms, capture *cap)
     }
 }
 
-static int scan_for_proxy(char *path_out, size_t path_len)
+static int scan_for_proxy(const char *name, char *path_out, size_t path_len)
 {
     DIR *dir = opendir("/dev/input");
     if (dir == NULL) {
@@ -281,10 +298,12 @@ static int scan_for_proxy(char *path_out, size_t path_len)
             continue;
         }
 
-        char name[256];
-        char phys[256];
-        if (read_name(fd, name, sizeof(name), phys, sizeof(phys)) &&
-            strcmp(name, TEST_NAME) == 0 && strncmp(phys, "g915fix/", 8) == 0) {
+        char device_name[256];
+        char device_phys[256];
+        if (read_name(fd, device_name, sizeof(device_name), device_phys,
+                      sizeof(device_phys)) &&
+            strcmp(device_name, name) == 0 &&
+            strncmp(device_phys, "g915fix/", 8) == 0) {
             // Grab the clone before returning it. Everything the daemon
             // forwards (including real keystrokes, if this test ever used a
             // physical device) now goes only to this test process, never to
@@ -303,11 +322,12 @@ static int scan_for_proxy(char *path_out, size_t path_len)
     return found;
 }
 
-static int wait_for_proxy(char *path_out, size_t path_len, int timeout_ms)
+static int wait_for_proxy(const char *name, char *path_out, size_t path_len,
+                          int timeout_ms)
 {
     uint64_t deadline = now_ns() + (uint64_t)timeout_ms * 1000000ULL;
     while (now_ns() < deadline) {
-        int fd = scan_for_proxy(path_out, path_len);
+        int fd = scan_for_proxy(name, path_out, path_len);
         if (fd >= 0) {
             return fd;
         }
@@ -328,8 +348,8 @@ static bool wait_for_proxy_gone(const char *path, int timeout_ms)
     return false;
 }
 
-static pid_t start_daemon(const char *binary, const char *device, const char *mode,
-                          const char *log_path)
+static pid_t start_daemon(const char *binary, const char *mode, const char *log_path,
+                          const char *selector_flag, const char *selector)
 {
     pid_t pid = fork();
     if (pid != 0) {
@@ -343,8 +363,8 @@ static pid_t start_daemon(const char *binary, const char *device, const char *mo
         close(log);
     }
 
-    execl(binary, binary, "--config", "/dev/null", "--device", device, "--mode",
-          mode, "--threshold", "50", "--debug", (char *)NULL);
+    execl(binary, binary, "--config", "/dev/null", selector_flag, selector,
+          "--mode", mode, "--threshold", "50", "--debug", (char *)NULL);
     _exit(127);
 }
 
@@ -416,31 +436,42 @@ int main(int argc, char **argv)
     }
 
     char source_event_path[PATH_MAX] = "";
+    char other_event_path[PATH_MAX] = "";
     int source_uinput = -1;
     int source_event = -1;
+    int other_uinput = -1;
+    int other_event = -1;
     char proxy_path[PATH_MAX] = "";
     int proxy_fd = -1;
     pid_t daemon_pid = -1;
     int result = 1;
     int status = 0;
+    bool skipped = false;
 
-    source_event =
-        create_source_keyboard(source_event_path, sizeof(source_event_path), &source_uinput);
-    if (source_event < 0) {
-        printf("proxy_test: SKIP (cannot create a uinput test keyboard: %s)\n",
+    source_event = create_source_keyboard(TEST_NAME, TEST_PHYS, source_event_path,
+                                          sizeof(source_event_path), &source_uinput);
+    other_event = create_source_keyboard(OTHER_NAME, OTHER_PHYS, other_event_path,
+                                         sizeof(other_event_path), &other_uinput);
+    if (source_event < 0 || other_event < 0) {
+        printf("proxy_test: SKIP (cannot open the test keyboards' event nodes: %s)\n",
                strerror(errno));
-        return 0;
+        printf("proxy_test: run as root or from a user in the input group for the "
+               "full integration test\n");
+        skipped = true;
+        result = 0;
+        goto cleanup;
     }
-    printf("proxy_test: source %s, daemon %s\n", source_event_path, binary);
+    printf("proxy_test: sources %s and %s, daemon %s\n", source_event_path,
+           other_event_path, binary);
 
     /* ---------------------------------------------------------- repress -- */
-    daemon_pid = start_daemon(binary, source_event_path, "repress", log_path);
+    daemon_pid = start_daemon(binary, "repress", log_path, "--device", source_event_path);
     if (daemon_pid < 0) {
         fail("fork failed");
         goto cleanup;
     }
 
-    proxy_fd = wait_for_proxy(proxy_path, sizeof(proxy_path), 4000);
+    proxy_fd = wait_for_proxy(TEST_NAME, proxy_path, sizeof(proxy_path), 4000);
     if (proxy_fd < 0) {
         fail("the repress daemon never created its virtual keyboard");
         print_log(log_path);
@@ -553,13 +584,13 @@ int main(int argc, char **argv)
     }
 
     /* ---------------------------------------------------------- release -- */
-    daemon_pid = start_daemon(binary, source_event_path, "release", log_path);
+    daemon_pid = start_daemon(binary, "release", log_path, "--device", source_event_path);
     if (daemon_pid < 0) {
         fail("fork failed");
         goto cleanup;
     }
 
-    proxy_fd = wait_for_proxy(proxy_path, sizeof(proxy_path), 4000);
+    proxy_fd = wait_for_proxy(TEST_NAME, proxy_path, sizeof(proxy_path), 4000);
     if (proxy_fd < 0) {
         fail("the release daemon never created its virtual keyboard");
         print_log(log_path);
@@ -622,6 +653,55 @@ int main(int argc, char **argv)
     daemon_pid = -1;
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
           "release daemon did not exit cleanly (status 0x%x)", status);
+    close(proxy_fd);
+    proxy_fd = -1;
+
+    if (!wait_for_proxy_gone(proxy_path, 2000)) {
+        fail("the release virtual keyboard did not disappear after shutdown");
+        print_log(log_path);
+        goto cleanup;
+    }
+
+    /* --------------------------------------------------- name selection -- */
+    // No --device here: the daemon must attach only the keyboard whose name
+    // matches, leaving the second (non-matching) keyboard alone. This is the
+    // regression test for a scan that grabbed every keyboard on the machine.
+    daemon_pid = start_daemon(binary, "repress", log_path, "--match", TEST_NAME);
+    if (daemon_pid < 0) {
+        fail("fork failed");
+        goto cleanup;
+    }
+
+    proxy_fd = wait_for_proxy(TEST_NAME, proxy_path, sizeof(proxy_path), 4000);
+    if (proxy_fd < 0) {
+        fail("the name-matching daemon never created its virtual keyboard");
+        print_log(log_path);
+        goto cleanup;
+    }
+    printf("proxy_test: name-matched proxy %s\n", proxy_path);
+
+    errno = 0;
+    int matching_grab = ioctl(source_event, EVIOCGRAB, 1);
+    CHECK(matching_grab < 0 && errno == EBUSY,
+          "the matching keyboard was not grabbed by the daemon (result %d, errno %d)",
+          matching_grab, errno);
+    if (matching_grab == 0) {
+        (void)ioctl(source_event, EVIOCGRAB, 0);
+    }
+
+    errno = 0;
+    int other_grab = ioctl(other_event, EVIOCGRAB, 1);
+    CHECK(other_grab == 0,
+          "the non-matching keyboard %s was grabbed too (errno %d)", OTHER_NAME,
+          errno);
+    if (other_grab == 0) {
+        (void)ioctl(other_event, EVIOCGRAB, 0);
+    }
+
+    status = stop_daemon(daemon_pid);
+    daemon_pid = -1;
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "name-matching daemon did not exit cleanly (status 0x%x)", status);
 
     result = failures == 0 ? 0 : 1;
 
@@ -639,12 +719,21 @@ cleanup:
     if (source_event >= 0) {
         close(source_event);
     }
+    if (other_event >= 0) {
+        close(other_event);
+    }
     if (source_uinput >= 0) {
         (void)ioctl(source_uinput, UI_DEV_DESTROY);
         close(source_uinput);
     }
+    if (other_uinput >= 0) {
+        (void)ioctl(other_uinput, UI_DEV_DESTROY);
+        close(other_uinput);
+    }
 
-    if (result != 0) {
+    if (skipped) {
+        // The reason was printed above.
+    } else if (result != 0) {
         print_log(log_path);
         fprintf(stderr, "proxy_test: %d check(s) failed\n", failures);
     } else {
