@@ -22,6 +22,11 @@ typedef struct {
     // path is configured.
     char *match;
 
+    // Live cumulative stats file for the heatmap dashboard. Empty means auto:
+    // /run/g915fix/stats.json as root, $XDG_RUNTIME_DIR/g915fix/stats.json as a
+    // user. "none" disables it.
+    char *stats_file;
+
     // Explicit device paths; when non-empty, Match is ignored.
     char **devices;
     size_t device_count;
@@ -47,6 +52,7 @@ void config_free(config *c);
 bool config_load(config *c, const char *path, bool required);
 
 void config_set_match(config *c, const char *value);
+void config_set_stats_file(config *c, const char *value);
 void config_add_device(config *c, const char *value);
 void config_add_exclude_list(config *c, const char *value);
 void config_add_threshold(config *c, const char *token, double ms);

@@ -6,6 +6,8 @@ Type=simple
 ExecStart=%h/.local/bin/g915fix --config %h/.config/g915fix/config
 Restart=always
 RestartSec=2
+RuntimeDirectory=g915fix
+RuntimeDirectoryMode=0700
 
 [Install]
 WantedBy=default.target

@@ -9,7 +9,7 @@ state machine, and forwards the surviving events through a `uinput` clone.
 Because it works at the evdev layer, it filters **below X11, Wayland, Proton/Wine,
 the console and raw-input games** — not just one session's user-mode input.
 
-> **Linux 1.1.0** · C11 daemon, no runtime dependencies · optional Python 3
+> **Linux 1.2.0** · C11 daemon, no runtime dependencies · optional Python 3
 > heatmap · MIT licensed · fully offline
 >
 > Fork: `stuartcrouch/G915-Stutter-Fix`, branch **`linux`** (default) ·
@@ -50,7 +50,8 @@ the fork can rebase on upstream and the port can be proposed upstream later.
 - Filters only the keyboard interface of a G915/G915X by default — not its mouse,
   consumer-control or system-control siblings.
 - Ships a systemd system service (covers the login screen), a per-user service,
-  a CLI (`--list`, `--monitor`) and a heatmap report.
+  a CLI (`--list`, `--monitor`), a **live heatmap dashboard** and a static
+  heatmap report with the full journal history.
 
 ## Install
 
@@ -228,10 +229,33 @@ is `g915fix-heatmap.html` in the current directory (override with `-o`).
   `--log saved.log`.
 - Permission denied: run the tool with `sudo`, or save the journal as above.
 - The service must log at `info` (the default) or `debug`; `log_level = warn`
-  suppresses the summaries.
+  suppresses the static report's summaries.
 
 The photo and key map come from `KeyboardHeatmap/Assets` in the repository; use
 `--assets DIR` if they live elsewhere. Python 3 is the only requirement.
+
+#### Live dashboard
+
+Version 1.2.0 also writes a small cumulative stats file (`/run/g915fix/stats.json`
+for the system service, `$XDG_RUNTIME_DIR/g915fix/stats.json` for a per-user
+service). `--serve` turns it into a live page whose photo overlays, totals and
+table update twice a second:
+
+```bash
+sudo ./install.sh          # installs/restarts 1.2.0; creates the stats file
+python3 tools/g915heatmap.py --serve --open
+# http://127.0.0.1:8787/
+```
+
+- The live page counts events since the **service started**; restarting the
+  service resets it. Use the static report for the full journal history and the
+  daily chart.
+- No debug logging is needed: the daemon writes the stats file regardless of
+  `log_level`. It heartbeats every 5 seconds, so the page can show when the
+  service has stopped.
+- Options: `--port`, `--host`, `--stats-file`, `--open`, `--assets`.
+- The upstream Windows/macOS apps do not have a live dashboard; their heatmap is
+  the on-demand static report.
 
 ## Configuration
 
@@ -328,7 +352,7 @@ Linux state machine.
 | Language/runtime | C# .NET Framework 4.8; Swift | C11 daemon, no runtime dependencies |
 | UI | Windows tray; macOS menu bar | systemd service + CLI (`--list`, `--monitor`, `--device`, `--threshold`) |
 | Config | JSON | INI-style |
-| Heatmap | `KeyboardHeatmap.exe` | `linux/tools/g915heatmap.py` (Python 3) |
+| Heatmap | `KeyboardHeatmap.exe` (static report) | `linux/tools/g915heatmap.py` (Python 3; static report + live dashboard) |
 | Install | `.exe` / `.app` | systemd system or per-user service, udev rule, module-load file |
 | Login screen | Starts at Windows sign-in / macOS login, not the logon UI | System service is ordered before the display manager and covers the greeter |
 | LEDs | Left to the OS/driver | Mirrored between the clone and the physical keyboard |
@@ -381,7 +405,7 @@ More detail: [`linux/README.md`](linux/README.md).
 
 - Fork: <https://github.com/stuartcrouch/G915-Stutter-Fix>
 - Default branch: `linux`
-- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`
+- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`, `linux-v1.2.0`
 - Upstream: <https://github.com/lucduguaysita/G915-Stutter-Fix> (`main` is the
   Windows/macOS project)
 - No upstream PR has been opened yet. The Linux port is all new files under

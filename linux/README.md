@@ -17,7 +17,7 @@ directly, and raw-input games.
 No drivers, no firmware flashing, no kernel patch. Stopping the daemon releases
 the physical keyboard immediately and leaves the system exactly as it was.
 
-> **Version 1.1.0**, Linux (evdev + uinput) · C11 daemon, no runtime
+> **Version 1.2.0**, Linux (evdev + uinput) · C11 daemon, no runtime
 > dependencies · optional Python 3 heatmap · MIT licensed · fully offline.
 >
 > Linux fork landing page: [`../README.md`](../README.md). Upstream Windows/macOS
@@ -304,6 +304,35 @@ the tool is run from the checkout (a symlink in `~/.local/bin` also works becaus
 the script resolves its real path). Python 3 is the only requirement; the daemon
 itself stays dependency-free.
 
+### Live dashboard
+
+The daemon also writes a cumulative live stats file, and `--serve` turns it into
+a page that updates the G915X photo, totals and table every 500 ms:
+
+```bash
+sudo ./install.sh          # 1.2.0; restarts the service and creates the stats file
+python3 tools/g915heatmap.py --serve --open
+# http://127.0.0.1:8787/
+```
+
+| Option | Purpose |
+| --- | --- |
+| `--serve` | Run the live dashboard instead of writing a static report. |
+| `--stats-file FILE` | Read a specific stats file (default: auto-detect). |
+| `--host`, `--port` | Bind address and port for the local dashboard. |
+| `--open` | Open the dashboard with `xdg-open`. |
+
+The stats file lives at `/run/g915fix/stats.json` for the system service and
+`$XDG_RUNTIME_DIR/g915fix/stats.json` for a per-user service; the systemd units
+create the runtime directory. The daemon writes it atomically, heartbeats every
+5 seconds, and resets the counts when it restarts. The static report remains the
+way to see the full journal history and the daily chart. The live dashboard is a
+Linux addition; the upstream heatmap is static.
+
+If the page says it is waiting for stats, the installed daemon predates 1.2.0:
+`sudo ./install.sh` and reload. If the page says the stats are stale, the service
+is not running.
+
 ## Troubleshooting
 
 **`permission denied` on `/dev/input/eventX` or `/dev/uinput`.** Use the system
@@ -337,9 +366,17 @@ second and reattaches.
 **LUKS / initramfs passwords are not filtered.** The daemon runs after the
 initramfs, so typing before the root filesystem is mounted is out of scope.
 
-**The heatmap is empty.** It reads the once-a-minute summaries, so the service
-must be at `log_level = info` or `debug` and must have filtered something. Check
-`journalctl -u g915fix -n 20`; after changing the config, restart the service.
+**The heatmap is empty.** The static report reads the once-a-minute summaries, so
+the service must be at `log_level = info` or `debug` and must have filtered
+something. Check `journalctl -u g915fix -n 20`; after changing the config, restart
+the service.
+
+**The live dashboard says it is waiting for stats.** You are running a daemon
+older than 1.2.0, or it is not running. `sudo ./install.sh` and then rerun
+`--serve`. The live stats file is independent of `log_level`.
+
+**The live dashboard says its stats are stale.** The daemon is not running (its
+5-second heartbeat stopped). Check `systemctl status g915fix`.
 
 **Mouse debouncing, profiles, game auto-switching, the update checker and the
 tray app are not ported.** The heatmap is ported as `tools/g915heatmap.py`. With
@@ -356,8 +393,8 @@ make test
   state machine.
 - `keynames_tests` and `config_tests` pin the key-name aliases (`Ctrl`, `Back`,
   `SPACE`/`KEY_SPACE`/`57`) and every configuration setting.
-- `heatmap_tests` pin the journal parser, the Linux-to-photo key mapping and the
-  HTML renderer.
+- `heatmap_tests` pin the journal parser, the Linux-to-photo key mapping, the
+  HTML renderer, the live stats mapping and the live HTTP server.
 - `proxy_test` creates a synthetic G915 keyboard with `uinput`, runs the real
   daemon against it, and checks the forwarded stream for chatter suppression,
   clean taps, CapsLock exclusion, LED mirroring and `BlockRelease` timing. It

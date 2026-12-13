@@ -349,7 +349,8 @@ static bool wait_for_proxy_gone(const char *path, int timeout_ms)
 }
 
 static pid_t start_daemon(const char *binary, const char *mode, const char *log_path,
-                          const char *selector_flag, const char *selector)
+                          const char *selector_flag, const char *selector,
+                          const char *stats_path)
 {
     pid_t pid = fork();
     if (pid != 0) {
@@ -364,7 +365,8 @@ static pid_t start_daemon(const char *binary, const char *mode, const char *log_
     }
 
     execl(binary, binary, "--config", "/dev/null", selector_flag, selector,
-          "--mode", mode, "--threshold", "50", "--debug", (char *)NULL);
+          "--stats-file", stats_path, "--mode", mode, "--threshold", "50",
+          "--debug", (char *)NULL);
     _exit(127);
 }
 
@@ -388,6 +390,41 @@ static int stop_daemon(pid_t pid)
     int status = 0;
     waitpid(pid, &status, 0);
     return status;
+}
+
+static bool read_stats_file(const char *path, char *out, size_t out_len)
+{
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        return false;
+    }
+    size_t count = fread(out, 1, out_len - 1, file);
+    fclose(file);
+    out[count] = '\0';
+    return count > 0;
+}
+
+static long json_int(const char *json, const char *key)
+{
+    char pattern[64];
+    snprintf(pattern, sizeof(pattern), "\"%s\":", key);
+    const char *found = strstr(json, pattern);
+    if (found == NULL) {
+        return -1;
+    }
+    return strtol(found + strlen(pattern), NULL, 10);
+}
+
+static bool wait_for_stats(const char *path, const char *key, long expected,
+                           char *out, size_t out_len)
+{
+    for (int attempt = 0; attempt < 50; attempt++) {
+        if (read_stats_file(path, out, out_len) && json_int(out, key) == expected) {
+            return true;
+        }
+        sleep_ms(25);
+    }
+    return false;
 }
 
 static void print_log(const char *path)
@@ -442,11 +479,24 @@ int main(int argc, char **argv)
     int other_uinput = -1;
     int other_event = -1;
     char proxy_path[PATH_MAX] = "";
+    char repress_stats[PATH_MAX] = "";
+    char release_stats[PATH_MAX] = "";
+    char match_stats[PATH_MAX] = "";
     int proxy_fd = -1;
     pid_t daemon_pid = -1;
     int result = 1;
     int status = 0;
     bool skipped = false;
+
+    snprintf(repress_stats, sizeof(repress_stats),
+             "/tmp/g915fix-proxy-%d-repress.json", (int)getpid());
+    snprintf(release_stats, sizeof(release_stats),
+             "/tmp/g915fix-proxy-%d-release.json", (int)getpid());
+    snprintf(match_stats, sizeof(match_stats),
+             "/tmp/g915fix-proxy-%d-match.json", (int)getpid());
+    unlink(repress_stats);
+    unlink(release_stats);
+    unlink(match_stats);
 
     source_event = create_source_keyboard(TEST_NAME, TEST_PHYS, source_event_path,
                                           sizeof(source_event_path), &source_uinput);
@@ -465,7 +515,8 @@ int main(int argc, char **argv)
            other_event_path, binary);
 
     /* ---------------------------------------------------------- repress -- */
-    daemon_pid = start_daemon(binary, "repress", log_path, "--device", source_event_path);
+    daemon_pid = start_daemon(binary, "repress", log_path, "--device", source_event_path,
+                              repress_stats);
     if (daemon_pid < 0) {
         fail("fork failed");
         goto cleanup;
@@ -507,6 +558,16 @@ int main(int argc, char **argv)
     CHECK(cap.msc_count == cap.key_count,
           "repress chatter: %d scan codes for %d key events", cap.msc_count,
           cap.key_count);
+
+    // The live stats file must count the single phantom re-press, not both
+    // halves of the bounce pair.
+    char stats_json[16384];
+    CHECK(wait_for_stats(repress_stats, "total", 1, stats_json, sizeof(stats_json)),
+          "the live stats file never reported the chatter event");
+    if (read_stats_file(repress_stats, stats_json, sizeof(stats_json))) {
+        CHECK(json_int(stats_json, "SPACE") == 1,
+              "live stats: expected SPACE=1, got %ld", json_int(stats_json, "SPACE"));
+    }
 
     // A deliberate slow tap must pass untouched.
     capture_reset(&cap);
@@ -584,7 +645,8 @@ int main(int argc, char **argv)
     }
 
     /* ---------------------------------------------------------- release -- */
-    daemon_pid = start_daemon(binary, "release", log_path, "--device", source_event_path);
+    daemon_pid = start_daemon(binary, "release", log_path, "--device", source_event_path,
+                              release_stats);
     if (daemon_pid < 0) {
         fail("fork failed");
         goto cleanup;
@@ -649,6 +711,13 @@ int main(int argc, char **argv)
               (double)delayed / 1000000.0);
     }
 
+    CHECK(wait_for_stats(release_stats, "total", 1, stats_json, sizeof(stats_json)),
+          "the release daemon's live stats file never reported the held event");
+    if (read_stats_file(release_stats, stats_json, sizeof(stats_json))) {
+        CHECK(json_int(stats_json, "A") == 1,
+              "release live stats: expected A=1, got %ld", json_int(stats_json, "A"));
+    }
+
     status = stop_daemon(daemon_pid);
     daemon_pid = -1;
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
@@ -666,7 +735,8 @@ int main(int argc, char **argv)
     // No --device here: the daemon must attach only the keyboard whose name
     // matches, leaving the second (non-matching) keyboard alone. This is the
     // regression test for a scan that grabbed every keyboard on the machine.
-    daemon_pid = start_daemon(binary, "repress", log_path, "--match", TEST_NAME);
+    daemon_pid = start_daemon(binary, "repress", log_path, "--match", TEST_NAME,
+                              match_stats);
     if (daemon_pid < 0) {
         fail("fork failed");
         goto cleanup;

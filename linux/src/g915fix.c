@@ -36,7 +36,7 @@
 #include "keynames.h"
 #include "log.h"
 
-#define G915FIX_VERSION "1.1.0"
+#define G915FIX_VERSION "1.2.0"
 #define ORIGINAL_VERSION "3.4.0"
 
 #define MAX_PROXIES 8
@@ -50,6 +50,8 @@
 #define IDLE_SCAN_INTERVAL_NS (1ULL * 1000ULL * 1000ULL * 1000ULL)
 #define SUMMARY_INTERVAL_NS (60ULL * 1000ULL * 1000ULL * 1000ULL)
 #define RETRY_LOG_INTERVAL_NS (30ULL * 1000ULL * 1000ULL * 1000ULL)
+#define STATS_WRITE_INTERVAL_NS (200ULL * 1000ULL * 1000ULL)
+#define STATS_HEARTBEAT_NS (5ULL * 1000ULL * 1000ULL * 1000ULL)
 
 typedef struct {
     struct input_event events[MAX_DEFERRED_EVENTS];
@@ -88,6 +90,21 @@ typedef struct {
     uint64_t filtered_total;
     uint64_t filtered_by_key[FILTER_KEY_COUNT];
 
+    // Cumulative counters for the live stats file. These are not reset with
+    // the once-a-minute journal summary; they cover the daemon's run.
+    uint64_t stats_total;
+    uint64_t stats_by_key[FILTER_KEY_COUNT];
+    uint16_t stats_last_key;
+    char stats_last_action[16];
+    time_t stats_last_time;
+    time_t stats_started;
+    bool stats_enabled;
+    bool stats_dirty;
+    bool stats_failed;
+    char stats_path[PATH_MAX];
+    uint64_t next_stats_write_ns;
+    uint64_t next_stats_heartbeat_ns;
+
     uint64_t last_retry_log_ns;
     char last_retry_path[PATH_MAX];
     int last_retry_errno;
@@ -106,6 +123,9 @@ typedef struct {
 
     const char *match;
     bool match_set;
+
+    const char *stats_file;
+    bool stats_file_set;
 
     const char *devices[MAX_CLI_DEVICES];
     size_t device_count;
@@ -587,11 +607,204 @@ static void expire_deferred(proxy *p, uint64_t now)
     }
 }
 
-static void count_filtered(runtime *rt, uint16_t code)
+static void count_filtered(runtime *rt, uint16_t code, const char *action)
 {
     rt->filtered_total++;
+    rt->stats_total++;
     if (code < FILTER_KEY_COUNT) {
         rt->filtered_by_key[code]++;
+        rt->stats_by_key[code]++;
+    }
+
+    rt->stats_last_key = code;
+    snprintf(rt->stats_last_action, sizeof(rt->stats_last_action), "%s", action);
+    rt->stats_last_time = time(NULL);
+    rt->stats_dirty = true;
+}
+
+static bool write_bytes(int fd, const char *data, size_t length)
+{
+    size_t remaining = length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, data, remaining);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (written == 0) {
+            return false;
+        }
+        data += written;
+        remaining -= (size_t)written;
+    }
+    return true;
+}
+
+static bool ensure_parent_directory(const char *path, mode_t mode)
+{
+    char directory[PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s", path);
+    char *slash = strrchr(directory, '/');
+    if (slash == NULL || slash == directory) {
+        return true;
+    }
+    *slash = '\0';
+    if (mkdir(directory, mode) == 0 || errno == EEXIST) {
+        return true;
+    }
+    return false;
+}
+
+static bool resolve_stats_path(runtime *rt, char *out, size_t out_len)
+{
+    const char *configured = rt->cfg.stats_file;
+    if (configured != NULL && configured[0] != '\0') {
+        if (strcasecmp(configured, "none") == 0 || strcasecmp(configured, "off") == 0) {
+            return false;
+        }
+        snprintf(out, out_len, "%s", configured);
+        return true;
+    }
+
+    if (geteuid() == 0) {
+        snprintf(out, out_len, "/run/g915fix/stats.json");
+    } else {
+        const char *xdg_runtime = getenv("XDG_RUNTIME_DIR");
+        if (xdg_runtime != NULL && xdg_runtime[0] != '\0') {
+            snprintf(out, out_len, "%s/g915fix/stats.json", xdg_runtime);
+        } else {
+            snprintf(out, out_len, "/tmp/g915fix-%u/stats.json", (unsigned)getuid());
+        }
+    }
+    return true;
+}
+
+static bool write_stats(runtime *rt)
+{
+    if (!rt->stats_enabled) {
+        return false;
+    }
+
+    size_t capacity = 65536;
+    char *json = malloc(capacity);
+    if (json == NULL) {
+        return false;
+    }
+
+    time_t now = time(NULL);
+    int written = snprintf(json, capacity,
+        "{\"version\":\"%s\",\"mode\":\"%s\",\"threshold_ms\":%.1f,"
+        "\"started\":%lld,\"updated\":%lld,\"total\":%llu,\"keys\":{",
+        G915FIX_VERSION, config_mode_name(rt->cfg.mode), rt->cfg.threshold_ms,
+        (long long)rt->stats_started, (long long)now,
+        (unsigned long long)rt->stats_total);
+    if (written < 0 || (size_t)written >= capacity) {
+        free(json);
+        return false;
+    }
+    size_t used = (size_t)written;
+
+    bool first = true;
+    for (size_t code = 0; code < FILTER_KEY_COUNT; code++) {
+        if (rt->stats_by_key[code] == 0) {
+            continue;
+        }
+        const char *name = keycode_name((uint16_t)code);
+        written = snprintf(json + used, capacity - used, "%s\"%s\":%llu",
+                           first ? "" : ",", name != NULL ? name : "?",
+                           (unsigned long long)rt->stats_by_key[code]);
+        if (written < 0 || used + (size_t)written >= capacity) {
+            free(json);
+            return false;
+        }
+        used += (size_t)written;
+        first = false;
+    }
+
+    if (rt->stats_last_action[0] != '\0') {
+        const char *last_name = keycode_name(rt->stats_last_key);
+        written = snprintf(json + used, capacity - used,
+            "},\"last\":{\"key\":\"%s\",\"action\":\"%s\",\"time\":%lld}}",
+            last_name != NULL ? last_name : "?", rt->stats_last_action,
+            (long long)rt->stats_last_time);
+    } else {
+        written = snprintf(json + used, capacity - used, "},\"last\":null}");
+    }
+    if (written < 0 || used + (size_t)written >= capacity) {
+        free(json);
+        return false;
+    }
+    used += (size_t)written;
+
+    char temporary[PATH_MAX + 5];
+    snprintf(temporary, sizeof(temporary), "%s.tmp", rt->stats_path);
+    mode_t mode = geteuid() == 0 ? 0644 : 0600;
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    if (fd < 0) {
+        if (!rt->stats_failed) {
+            log_msg(LOG_WARN, "cannot write live stats %s: %s", rt->stats_path,
+                    strerror(errno));
+        }
+        rt->stats_failed = true;
+        free(json);
+        return false;
+    }
+
+    bool ok = write_bytes(fd, json, used);
+    close(fd);
+    if (!ok) {
+        unlink(temporary);
+        if (!rt->stats_failed) {
+            log_msg(LOG_WARN, "cannot write live stats %s", rt->stats_path);
+        }
+        rt->stats_failed = true;
+        free(json);
+        return false;
+    }
+
+    if (rename(temporary, rt->stats_path) < 0) {
+        unlink(temporary);
+        if (!rt->stats_failed) {
+            log_msg(LOG_WARN, "cannot publish live stats %s: %s", rt->stats_path,
+                    strerror(errno));
+        }
+        rt->stats_failed = true;
+        free(json);
+        return false;
+    }
+
+    rt->stats_failed = false;
+    free(json);
+    return true;
+}
+
+static void start_stats(runtime *rt)
+{
+    rt->stats_started = time(NULL);
+    if (!resolve_stats_path(rt, rt->stats_path, sizeof(rt->stats_path))) {
+        log_msg(LOG_DEBUG, "live stats disabled by config");
+        return;
+    }
+
+    mode_t directory_mode = geteuid() == 0 ? 0755 : 0700;
+    if (!ensure_parent_directory(rt->stats_path, directory_mode)) {
+        log_msg(LOG_WARN, "cannot create the live stats directory for %s: %s",
+                rt->stats_path, strerror(errno));
+        return;
+    }
+
+    rt->stats_enabled = true;
+    rt->next_stats_write_ns = now_ns() + STATS_WRITE_INTERVAL_NS;
+    rt->next_stats_heartbeat_ns = now_ns() + STATS_HEARTBEAT_NS;
+
+    if (write_stats(rt)) {
+        log_msg(LOG_INFO, "live stats: %s", rt->stats_path);
+    } else {
+        log_msg(LOG_WARN,
+                "live stats file %s is not writable; the live heatmap will be empty",
+                rt->stats_path);
     }
 }
 
@@ -638,13 +851,19 @@ static void process_frame(runtime *rt, proxy *p, uint64_t fallback_time)
 
         if (result.action == FILTER_DROP) {
             if (filter_mode_of(p->flt) == FILTER_MODE_REPRESS) {
-                count_filtered(rt, event.code);
-                log_msg(LOG_DEBUG, "filtered %s %s (%.1f ms after release)",
-                        keycode_name(event.code) != NULL ? keycode_name(event.code) : "?",
-                        event.value == 1 ? "press" : "release",
-                        (double)result.gap_ns / 1000000.0);
+                // Only the phantom re-press is a chatter event. The matching
+                // key-up that swallow_next_up drops is silent, exactly as the
+                // Windows filter logs it, so one bounce counts once.
+                if (event.value == 1) {
+                    count_filtered(rt, event.code, "filtered");
+                    log_msg(LOG_DEBUG, "filtered %s press (%.1f ms after release)",
+                            keycode_name(event.code) != NULL
+                                ? keycode_name(event.code)
+                                : "?",
+                            (double)result.gap_ns / 1000000.0);
+                }
             } else if (event.value == 1 && result.cancelled_pending) {
-                count_filtered(rt, event.code);
+                count_filtered(rt, event.code, "held");
                 log_msg(LOG_DEBUG, "held %s through a bounce (%.1f ms after release)",
                         keycode_name(event.code) != NULL ? keycode_name(event.code) : "?",
                         (double)result.gap_ns / 1000000.0);
@@ -1391,6 +1610,8 @@ static void print_usage(FILE *stream)
             "  --mode MODE          repress (default) or release\n"
             "  --threshold MS       debounce window in milliseconds (default: 28)\n"
             "  --exclude LIST       comma-separated keys never filtered\n"
+            "  --stats-file PATH    write live key counts here (default: auto)\n"
+            "  --no-stats           do not write the live stats file\n"
             "  --burst-bypass       pass machine-speed bursts (YubiKey and similar)\n"
             "  --led, --no-led      mirror CapsLock/NumLock LEDs (default: on)\n"
             "  --any-keyboard       also attach matching devices without a space bar\n"
@@ -1418,6 +1639,8 @@ static bool parse_cli(int argc, char **argv, cli_options *cli)
         OPT_MODE,
         OPT_THRESHOLD,
         OPT_EXCLUDE,
+        OPT_STATS_FILE,
+        OPT_NO_STATS,
         OPT_BURST,
         OPT_LED,
         OPT_NO_LED,
@@ -1437,6 +1660,8 @@ static bool parse_cli(int argc, char **argv, cli_options *cli)
         {"mode", required_argument, NULL, OPT_MODE},
         {"threshold", required_argument, NULL, OPT_THRESHOLD},
         {"exclude", required_argument, NULL, OPT_EXCLUDE},
+        {"stats-file", required_argument, NULL, OPT_STATS_FILE},
+        {"no-stats", no_argument, NULL, OPT_NO_STATS},
         {"burst-bypass", no_argument, NULL, OPT_BURST},
         {"led", no_argument, NULL, OPT_LED},
         {"no-led", no_argument, NULL, OPT_NO_LED},
@@ -1486,6 +1711,14 @@ static bool parse_cli(int argc, char **argv, cli_options *cli)
             if (cli->exclude_count < MAX_CLI_EXCLUDES) {
                 cli->excludes[cli->exclude_count++] = optarg;
             }
+            break;
+        case OPT_STATS_FILE:
+            cli->stats_file = optarg;
+            cli->stats_file_set = true;
+            break;
+        case OPT_NO_STATS:
+            cli->stats_file = "none";
+            cli->stats_file_set = true;
             break;
         case OPT_BURST:
             cli->burst_bypass = true;
@@ -1578,6 +1811,9 @@ static void apply_cli_overrides(runtime *rt, const cli_options *cli)
     if (cli->match_set) {
         config_set_match(cfg, cli->match);
     }
+    if (cli->stats_file_set) {
+        config_set_stats_file(cfg, cli->stats_file);
+    }
     for (size_t i = 0; i < cli->device_count; i++) {
         config_add_device(cfg, cli->devices[i]);
     }
@@ -1620,6 +1856,14 @@ static uint64_t next_wakeup(runtime *rt, uint64_t now)
     if (rt->next_summary_ns < wake) {
         wake = rt->next_summary_ns;
     }
+    if (rt->stats_enabled) {
+        if (rt->stats_dirty && rt->next_stats_write_ns < wake) {
+            wake = rt->next_stats_write_ns;
+        }
+        if (rt->next_stats_heartbeat_ns < wake) {
+            wake = rt->next_stats_heartbeat_ns;
+        }
+    }
 
     for (size_t i = 0; i < rt->proxy_count; i++) {
         uint64_t deadline;
@@ -1645,6 +1889,7 @@ static int run_daemon(runtime *rt)
             rt->cfg.match, rt->cfg.burst_bypass ? "on" : "off",
             rt->cfg.led_sync ? "on" : "off");
 
+    start_stats(rt);
     rt->next_scan_ns = now_ns();
     rt->next_summary_ns = now_ns() + SUMMARY_INTERVAL_NS;
 
@@ -1723,6 +1968,18 @@ static int run_daemon(runtime *rt)
             }
         }
 
+        if (rt->stats_enabled) {
+            bool heartbeat = after >= rt->next_stats_heartbeat_ns;
+            if ((rt->stats_dirty || heartbeat) && after >= rt->next_stats_write_ns) {
+                (void)write_stats(rt);
+                rt->stats_dirty = false;
+                rt->next_stats_write_ns = after + STATS_WRITE_INTERVAL_NS;
+                if (heartbeat) {
+                    rt->next_stats_heartbeat_ns = after + STATS_HEARTBEAT_NS;
+                }
+            }
+        }
+
         if (stats_requested) {
             stats_requested = 0;
             log_summary(rt, true);
@@ -1738,6 +1995,9 @@ static int run_daemon(runtime *rt)
 
     while (rt->proxy_count > 0) {
         remove_proxy(rt, rt->proxy_count - 1);
+    }
+    if (rt->stats_enabled) {
+        (void)write_stats(rt);
     }
     return 0;
 }

@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## [Linux 1.2.0] - 2026-12-13
+
+### Added
+- **Live heatmap dashboard.** The daemon now publishes cumulative per-key counts
+  to a small atomically-written stats file (`/run/g915fix/stats.json` for the
+  system service, `$XDG_RUNTIME_DIR/g915fix/stats.json` for a per-user service;
+  `stats_file` in the config, `--stats-file`/`--no-stats` on the CLI). The
+  systemd units create the runtime directory and the daemon heartbeats every
+  five seconds. `g915heatmap.py --serve` reads it and updates the G915X photo,
+  totals and per-key table every 500 ms over a localhost page. The static report
+  remains for journal history and the daily chart; this live view is a Linux
+  addition, not something the Windows/macOS upstream has.
+- Tests for the live stats mapping, the live HTML page and the HTTP server, plus
+  a `proxy_test` assertion that the daemon writes the stats file and counts one
+  phantom re-press per bounce.
+
+### Fixed
+- **A chatter bounce now counts once, not twice.** In `BlockRepress` the silent
+  key-up that pairs with a dropped phantom press was also counted and logged as
+  "filtered", doubling the journal summaries and the heatmap compared with the
+  Windows/macOS filter. Only the dropped press is counted now; the paired release
+  is swallowed silently, matching `HandleBlockRepress` in the original.
+
+### Changed
+- Version 1.2.0 and the Linux-first README/tag update for the live dashboard.
+
 ## [Linux 1.1.0] - 2026-12-13
 
 ### Added

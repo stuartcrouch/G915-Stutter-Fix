@@ -4,8 +4,13 @@
 from __future__ import annotations
 
 import base64
+import json
 import sys
+import tempfile
+import threading
+import time
 import unittest
+import urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -148,6 +153,89 @@ class HeatmapTests(unittest.TestCase):
         self.assertIn('data-key="Space" data-count="0"', document)
         self.assertNotIn("not on photo", document)
 
+
+    def _live_keymap(self):
+        return {
+            "imageWidth": 100,
+            "imageHeight": 100,
+            "keys": [
+                {"name": "Space", "x": 0, "y": 0, "width": 10, "height": 10,
+                 "labelX": 5, "labelY": 5},
+                {"name": "A", "x": 10, "y": 0, "width": 10, "height": 10,
+                 "labelX": 15, "labelY": 5},
+            ],
+        }
+
+    def _stats(self):
+        now = time.time()
+        return {
+            "version": "1.2.0",
+            "mode": "BlockRepress",
+            "threshold_ms": 28.0,
+            "started": now - 90,
+            "updated": now,
+            "total": 4,
+            "keys": {"SPACE": 2, "A": 1, "RIGHTMETA": 1},
+            "last": {"key": "SPACE", "action": "filtered", "time": now - 2},
+        }
+
+    def test_stats_payload_maps_linux_keys(self):
+        keymap = self._live_keymap()
+        index = heatmap.keymap_index(keymap)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stats.json"
+            path.write_text(json.dumps(self._stats()), encoding="utf-8")
+            payload = heatmap.stats_payload(path, index)
+
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["total"], 4)
+        self.assertEqual(payload["keys"]["Space"], 2)
+        self.assertEqual(payload["keys"]["A"], 1)
+        self.assertEqual(payload["unmapped"]["RIGHTMETA"], 1)
+        self.assertEqual(payload["last"]["key"], "SPACE")
+        self.assertEqual(payload["last"]["photo"], "Space")
+        self.assertFalse(payload["stale"])
+
+    def test_stats_payload_missing(self):
+        keymap = self._live_keymap()
+        index = heatmap.keymap_index(keymap)
+        with tempfile.TemporaryDirectory() as directory:
+            payload = heatmap.stats_payload(Path(directory) / "missing.json", index)
+        self.assertFalse(payload["ok"])
+        self.assertTrue(payload["missing"])
+        self.assertIn("Install", payload["hint"])
+
+    def test_live_html(self):
+        page = heatmap.render_live_html(self._live_keymap())
+        self.assertIn("/api/stats", page)
+        self.assertIn("/photo.png", page)
+        self.assertIn("KEYMAP", page)
+        self.assertIn("Space", page)
+        self.assertIn("setInterval(refresh, 500)", page)
+
+    def test_live_server(self):
+        keymap = self._live_keymap()
+        with tempfile.TemporaryDirectory() as directory:
+            stats_path = Path(directory) / "stats.json"
+            stats_path.write_text(json.dumps(self._stats()), encoding="utf-8")
+            server = heatmap.create_server("127.0.0.1", 0, keymap, PNG, stats_path)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with urllib.request.urlopen(base + "/api/stats", timeout=5) as response:
+                    payload = json.load(response)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["keys"]["Space"], 2)
+                with urllib.request.urlopen(base + "/", timeout=5) as response:
+                    page = response.read().decode("utf-8")
+                self.assertIn("G915X live stutter heatmap", page)
+                with urllib.request.urlopen(base + "/photo.png", timeout=5) as response:
+                    self.assertEqual(response.read(), PNG)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

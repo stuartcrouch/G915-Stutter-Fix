@@ -114,6 +114,7 @@ void config_init(config *c)
     c->mode = FILTER_MODE_REPRESS;
     c->threshold_ms = 28.0;
     c->match = xstrdup("G915");
+    c->stats_file = xstrdup("");
     c->led_sync = true;
     c->keyboard_only = true;
     c->level = LOG_INFO;
@@ -127,6 +128,8 @@ void config_free(config *c)
 {
     free(c->match);
     c->match = NULL;
+    free(c->stats_file);
+    c->stats_file = NULL;
     list_free(c->devices, c->device_count);
     c->devices = NULL;
     c->device_count = 0;
@@ -145,6 +148,12 @@ void config_set_match(config *c, const char *value)
 {
     free(c->match);
     c->match = xstrdup(value);
+}
+
+void config_set_stats_file(config *c, const char *value)
+{
+    free(c->stats_file);
+    c->stats_file = xstrdup(value);
 }
 
 void config_add_device(config *c, const char *value)
@@ -239,6 +248,9 @@ static void parse_line(config *c, char *line, int number)
     } else if (strcasecmp(key, "match") == 0 ||
                strcasecmp(key, "DeviceNameMatch") == 0) {
         config_set_match(c, value);
+    } else if (strcasecmp(key, "stats_file") == 0 ||
+               strcasecmp(key, "statsfile") == 0) {
+        config_set_stats_file(c, value);
     } else if (strcasecmp(key, "device") == 0) {
         config_add_device(c, value);
     } else if (strcasecmp(key, "exclude") == 0 ||

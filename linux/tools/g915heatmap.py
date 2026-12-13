@@ -20,13 +20,18 @@ import argparse
 import base64
 import html
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
+import webbrowser
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Counter as CounterType
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -258,27 +263,7 @@ def ramp_colors(ratio: float) -> Tuple[str, str, str]:
     return RAMP[index]
 
 
-def render_html(report: Report) -> str:
-    total = sum(report.counts.values())
-    max_count = max(report.mapped.values(), default=0)
-    busiest = report.counts.most_common(1)
-    busiest_text = f"{busiest[0][0]} ({busiest[0][1]})" if busiest else "—"
-    first_day = min(report.dates) if report.dates else None
-    last_day = max(report.dates) if report.dates else None
-    period = f"{first_day} → {last_day}" if first_day else "no timestamps"
-    photo = base64.b64encode(report.photo).decode("ascii")
-    width = int(report.keymap["imageWidth"])
-    height = int(report.keymap["imageHeight"])
-    single_day = bool(report.dates) and first_day == last_day
-
-    parts: List[str] = []
-    add = parts.append
-
-    add("<!doctype html>")
-    add('<html lang="en"><head><meta charset="utf-8">')
-    add(f"<title>{e(report.title)}</title>")
-    add('<meta name="viewport" content="width=device-width, initial-scale=1">')
-    add("""<style>
+STYLE = """<style>
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
 body {
@@ -318,7 +303,31 @@ tr:hover td { background: #1d1813; }
 footer { margin-top: 44px; color: #7e6f5c; font-size: 12px; }
 code { background: #211b15; border-radius: 4px; padding: 1px 5px; }
 @media (max-width: 700px) { .day-row { grid-template-columns: 86px 1fr 48px; } .wrap { padding: 20px 12px 48px; } }
-</style></head><body><div class="wrap">""")
+</style>"""
+
+
+def render_html(report: Report) -> str:
+    total = sum(report.counts.values())
+    max_count = max(report.mapped.values(), default=0)
+    busiest = report.counts.most_common(1)
+    busiest_text = f"{busiest[0][0]} ({busiest[0][1]})" if busiest else "—"
+    first_day = min(report.dates) if report.dates else None
+    last_day = max(report.dates) if report.dates else None
+    period = f"{first_day} → {last_day}" if first_day else "no timestamps"
+    photo = base64.b64encode(report.photo).decode("ascii")
+    width = int(report.keymap["imageWidth"])
+    height = int(report.keymap["imageHeight"])
+    single_day = bool(report.dates) and first_day == last_day
+
+    parts: List[str] = []
+    add = parts.append
+
+    add("<!doctype html>")
+    add('<html lang="en"><head><meta charset="utf-8">')
+    add(f"<title>{e(report.title)}</title>")
+    add('<meta name="viewport" content="width=device-width, initial-scale=1">')
+    add(STYLE)
+    add('</head><body><div class="wrap">')
 
     add(f"<h1>{e(report.title)}</h1>")
     add(f'<p class="sub">g915fix · {e(report.source)} · generated {e(datetime.now().strftime("%Y-%m-%d %H:%M"))}</p>')
@@ -440,16 +449,487 @@ code { background: #211b15; border-radius: 4px; padding: 1px 5px; }
     return "".join(parts)
 
 
-def build_report(args: argparse.Namespace) -> Report:
-    assets = Path(args.assets).expanduser() if args.assets else default_assets()
+def load_assets(assets_arg: Optional[str]) -> Tuple[Path, Path]:
+    assets = Path(assets_arg).expanduser() if assets_arg else default_assets()
     photo_path = assets / "G915X.png"
     keymap_path = assets / "G915X.keymap.json"
-
     if not photo_path.is_file() or not keymap_path.is_file():
         raise SystemExit(
             f"g915heatmap: expected G915X.png and G915X.keymap.json in {assets}\n"
             "point --assets at the KeyboardHeatmap/Assets folder"
         )
+    return photo_path, keymap_path
+
+
+def default_stats_path() -> Path:
+    system = Path("/run/g915fix/stats.json")
+    if system.is_file():
+        return system
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        candidate = Path(runtime) / "g915fix" / "stats.json"
+        if candidate.is_file():
+            return candidate
+    return system
+
+
+def load_live_stats(path: Path) -> Tuple[Optional[dict], Optional[str]]:
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, str(exc)
+
+    if not isinstance(data, dict) or not isinstance(data.get("keys", {}), dict):
+        return None, "not a g915fix stats file"
+    return data, None
+
+
+def stats_to_photo(stats: dict, index: Dict[str, dict]):
+    linux: CounterType[str] = Counter()
+    for name, value in (stats.get("keys") or {}).items():
+        try:
+            count = int(value)
+        except (TypeError, ValueError):
+            continue
+        if count > 0:
+            linux[str(name)] += count
+
+    mapped: CounterType[str] = Counter()
+    unmapped: CounterType[str] = Counter()
+    per_key_photo: Dict[str, str] = {}
+    for name, count in linux.items():
+        entry = map_key_name(name, index)
+        if entry is None:
+            unmapped[name] += count
+        else:
+            mapped[entry["name"]] += count
+            per_key_photo[name] = str(entry["name"])
+    return linux, mapped, unmapped, per_key_photo
+
+
+def stats_payload(path: Path, index: Dict[str, dict]) -> dict:
+    stats, error = load_live_stats(path)
+    if stats is None:
+        missing = error == "missing"
+        hint = (
+            f"Waiting for live stats at {path}. Install or restart g915fix 1.2.0 "
+            "(sudo ./install.sh), or pass --stats-file PATH."
+            if missing
+            else f"Cannot read {path}: {error}"
+        )
+        return {
+            "ok": False,
+            "missing": missing,
+            "path": str(path),
+            "hint": hint,
+        }
+
+    linux, mapped, unmapped, per_key_photo = stats_to_photo(stats, index)
+
+    def number(value) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    now = time.time()
+    updated = number(stats.get("updated"))
+    started = number(stats.get("started"))
+    age = max(0.0, now - updated) if updated else -1.0
+    uptime = max(0.0, now - started) if started else -1.0
+
+    last = stats.get("last")
+    if isinstance(last, dict):
+        key = str(last.get("key", ""))
+        entry = map_key_name(key, index)
+        last_time = number(last.get("time"))
+        last = {
+            "key": key,
+            "photo": entry["name"] if entry is not None else None,
+            "action": last.get("action"),
+            "time": last_time,
+            "age_s": max(0.0, now - last_time) if last_time else None,
+        }
+    else:
+        last = None
+
+    return {
+        "ok": True,
+        "path": str(path),
+        "version": stats.get("version"),
+        "mode": stats.get("mode"),
+        "threshold_ms": stats.get("threshold_ms"),
+        "started": started,
+        "updated": updated,
+        "age_s": age,
+        "uptime_s": uptime,
+        "stale": age < 0 or age > 8,
+        "total": sum(linux.values()),
+        "keys": dict(mapped),
+        "linux": dict(linux),
+        "unmapped": dict(unmapped),
+        "photo": per_key_photo,
+        "last": last,
+    }
+
+
+def render_live_html(keymap: dict) -> str:
+    width = int(keymap["imageWidth"])
+    height = int(keymap["imageHeight"])
+
+    live_keys = []
+    for key in keymap["keys"]:
+        x = int(key["x"])
+        y = int(key["y"])
+        box_width = int(key["width"])
+        box_height = int(key["height"])
+        live_keys.append({
+            "name": str(key["name"]),
+            "x": x,
+            "y": y,
+            "width": box_width,
+            "height": box_height,
+            "labelX": int(key.get("labelX") or x + box_width / 2),
+            "labelY": int(key.get("labelY") or y + box_height / 2),
+        })
+
+    keymap_json = json.dumps(
+        {"imageWidth": width, "imageHeight": height, "keys": live_keys},
+        separators=(",", ":"),
+    ).replace("</", "<\\/")
+    ramp_json = json.dumps([list(stop) for stop in RAMP], separators=(",", ":"))
+
+    parts: List[str] = []
+    add = parts.append
+    add("<!doctype html>")
+    add('<html lang="en"><head><meta charset="utf-8">')
+    add("<title>G915X live stutter heatmap</title>")
+    add('<meta name="viewport" content="width=device-width, initial-scale=1">')
+    add(STYLE)
+    add("""<style>
+#live-status.live-warn { color: #ffb15c; }
+#live-note { display: none; margin: 12px 0 0; }
+#live-table { overflow-x: auto; }
+</style></head><body><div class="wrap">""")
+    add("<h1>G915X live stutter heatmap</h1>")
+    add('<p class="sub" id="live-status">connecting…</p>')
+    add("""<div class="stats">
+<div class="stat"><div class="stat-val" id="s-total">—</div><div class="stat-lbl">filtered events</div></div>
+<div class="stat"><div class="stat-val" id="s-keys">—</div><div class="stat-lbl">keys affected</div></div>
+<div class="stat"><div class="stat-val" id="s-busiest">—</div><div class="stat-lbl">busiest key</div></div>
+<div class="stat"><div class="stat-val" id="s-uptime">—</div><div class="stat-lbl">since service start</div></div>
+<div class="stat"><div class="stat-val" id="s-last">—</div><div class="stat-lbl">last filtered</div></div>
+</div>""")
+    add('<p class="note" id="live-note"></p>')
+    add("<h2>G915X photo</h2>")
+    add('<p class="sub">Color intensity = filtered event count since the service started. '
+        'Hover a key for its count.</p>')
+    add('<div class="photo-controls">'
+        '<button type="button" id="pz-out" title="Zoom out">&minus;</button>'
+        '<span id="pz-label">100%</span>'
+        '<button type="button" id="pz-in" title="Zoom in">+</button>'
+        '<button type="button" id="pz-reset" title="Fit to page">Fit</button>'
+        '</div>')
+    add('<div class="photo-wrap">')
+    add(f'<svg id="photo-svg" viewBox="0 0 {width} {height}" role="img" '
+        'aria-label="G915X live stutter heatmap">')
+    add(f'<image href="/photo.png" x="0" y="0" width="{width}" height="{height}"/>')
+    add('<g id="overlays"></g>')
+    add("</svg></div>")
+    add("<h2>Per-key counts</h2>")
+    add('<div id="live-table"><p class="sub">waiting for live stats…</p></div>')
+    add('<footer>Live counts since the g915fix service started. '
+        'The static report (<code>g915heatmap.py</code> without <code>--serve</code>) '
+        'has the full journal history and the daily chart.</footer>')
+    add("</div>")
+
+    js = r"""<script>
+(function() {
+  const KEYMAP = __KEYMAP__;
+  const RAMP = __RAMP__;
+  const NS = "http://www.w3.org/2000/svg";
+  const overlays = document.getElementById("overlays");
+  const groups = new Map();
+
+  for (const key of KEYMAP.keys) {
+    const g = document.createElementNS(NS, "g");
+    g.setAttribute("class", "pkey");
+    g.dataset.key = key.name;
+    const rect = document.createElementNS(NS, "rect");
+    rect.setAttribute("x", key.x);
+    rect.setAttribute("y", key.y);
+    rect.setAttribute("width", key.width);
+    rect.setAttribute("height", key.height);
+    rect.setAttribute("rx", "8");
+    rect.setAttribute("fill", "#000");
+    rect.setAttribute("fill-opacity", "0");
+    const text = document.createElementNS(NS, "text");
+    text.setAttribute("x", key.labelX);
+    text.setAttribute("y", key.labelY);
+    text.setAttribute("text-anchor", "middle");
+    text.setAttribute("dominant-baseline", "central");
+    text.setAttribute("style", "font-size:42px");
+    const title = document.createElementNS(NS, "title");
+    title.textContent = key.name + ": 0 filtered events";
+    g.append(rect, text, title);
+    overlays.append(g);
+    groups.set(key.name, {rect, text, title});
+  }
+
+  const fmt = (n) => Number(n || 0).toLocaleString();
+
+  function ago(seconds) {
+    if (seconds === null || seconds === undefined || seconds < 0) return "—";
+    if (seconds < 1) return "now";
+    if (seconds < 60) return Math.round(seconds) + "s ago";
+    if (seconds < 3600) return Math.floor(seconds / 60) + "m ago";
+    return Math.floor(seconds / 3600) + "h ago";
+  }
+
+  function uptime(seconds) {
+    if (seconds === null || seconds === undefined || seconds < 0) return "—";
+    const s = Math.floor(seconds % 60);
+    const m = Math.floor((seconds / 60) % 60);
+    const h = Math.floor(seconds / 3600);
+    if (h > 0) return h + "h " + m + "m";
+    if (m > 0) return m + "m " + s + "s";
+    return s + "s";
+  }
+
+  function setStats(data) {
+    const entries = Object.entries(data.linux || {}).sort((a, b) => b[1] - a[1]);
+    document.getElementById("s-total").textContent = fmt(data.total);
+    document.getElementById("s-keys").textContent = fmt(entries.length);
+    document.getElementById("s-busiest").textContent =
+      entries.length ? entries[0][0] + " (" + fmt(entries[0][1]) + ")" : "—";
+    document.getElementById("s-uptime").textContent = uptime(data.uptime_s);
+    document.getElementById("s-last").textContent = data.last
+      ? (data.last.photo || data.last.key) + " · " + data.last.action + " · " + ago(data.last.age_s)
+      : "—";
+
+    const counts = data.keys || {};
+    const max = Math.max(1, ...Object.values(counts));
+    for (const [name, item] of groups) {
+      const count = counts[name] || 0;
+      item.title.textContent = name + ": " + fmt(count) +
+        " filtered event" + (count === 1 ? "" : "s");
+      if (count > 0) {
+        const ratio = count / max;
+        const index = Math.min(RAMP.length - 1,
+                               Math.max(0, Math.floor(ratio * RAMP.length)));
+        const colors = RAMP[index];
+        item.rect.setAttribute("fill", colors[0]);
+        item.rect.setAttribute("fill-opacity", "0.62");
+        item.rect.setAttribute("stroke", colors[2]);
+        item.rect.setAttribute("stroke-width", "3");
+        item.text.textContent = fmt(count);
+        item.text.setAttribute("style", "font-size:42px; fill:" + colors[1]);
+      } else {
+        item.rect.setAttribute("fill", "#000");
+        item.rect.setAttribute("fill-opacity", "0");
+        item.text.textContent = "";
+      }
+    }
+
+    const table = document.getElementById("live-table");
+    table.textContent = "";
+    if (entries.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "sub";
+      empty.textContent = "No filtered events yet since the service started.";
+      table.append(empty);
+      return;
+    }
+
+    const total = Math.max(1, data.total || 0);
+    const tbl = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    ["Linux key", "Photo key", "Count", "Share"].forEach((label, index) => {
+      const th = document.createElement("th");
+      th.textContent = label;
+      if (index >= 2) th.className = "num";
+      headRow.append(th);
+    });
+    thead.append(headRow);
+    tbl.append(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const [name, count] of entries.slice(0, 50)) {
+      const row = document.createElement("tr");
+      const nameCell = document.createElement("td");
+      const code = document.createElement("code");
+      code.textContent = name;
+      nameCell.append(code);
+      const photoCell = document.createElement("td");
+      const photo = (data.photo || {})[name];
+      const badge = document.createElement("span");
+      badge.className = "badge" + (photo ? "" : " off");
+      badge.textContent = photo || "not on photo";
+      photoCell.append(badge);
+      const countCell = document.createElement("td");
+      countCell.className = "num";
+      countCell.textContent = fmt(count);
+      const shareCell = document.createElement("td");
+      shareCell.className = "num";
+      shareCell.textContent = ((count / total) * 100).toFixed(1) + "%";
+      row.append(nameCell, photoCell, countCell, shareCell);
+      tbody.append(row);
+    }
+    tbl.append(tbody);
+    table.append(tbl);
+  }
+
+  async function refresh() {
+    const status = document.getElementById("live-status");
+    const note = document.getElementById("live-note");
+    try {
+      const response = await fetch("/api/stats", {cache: "no-store"});
+      const data = await response.json();
+      if (!data.ok) {
+        status.textContent = "waiting for live stats";
+        status.className = "sub live-warn";
+        note.style.display = "block";
+        note.textContent = data.hint || "No live stats yet.";
+        return;
+      }
+
+      status.className = "sub";
+      const mode = data.mode ? " · " + data.mode : "";
+      const threshold = data.threshold_ms ? " " + data.threshold_ms + " ms" : "";
+      status.textContent = "live" + mode + threshold + " · updated " + ago(data.age_s);
+      status.title = data.path || "";
+      if (data.stale) {
+        note.style.display = "block";
+        note.textContent = "The stats file has not changed for more than 8 seconds. " +
+          "Is g915fix running?";
+      } else {
+        note.style.display = "none";
+      }
+      setStats(data);
+    } catch (error) {
+      status.textContent = "connection lost";
+      status.className = "sub live-warn";
+      note.style.display = "block";
+      note.textContent = String(error);
+    }
+  }
+
+  const svg = document.getElementById("photo-svg");
+  const label = document.getElementById("pz-label");
+  let pct = 100;
+  function applyZoom() {
+    svg.style.width = pct + "%";
+    label.textContent = Math.round(pct) + "%";
+  }
+  document.getElementById("pz-in").addEventListener("click", () => {
+    pct = Math.min(400, pct * 1.25); applyZoom();
+  });
+  document.getElementById("pz-out").addEventListener("click", () => {
+    pct = Math.max(50, pct / 1.25); applyZoom();
+  });
+  document.getElementById("pz-reset").addEventListener("click", () => {
+    pct = 100; applyZoom();
+  });
+  applyZoom();
+  refresh();
+  setInterval(refresh, 500);
+})();
+</script></body></html>"""
+    add(js.replace("__KEYMAP__", keymap_json).replace("__RAMP__", ramp_json))
+    return "".join(parts)
+
+
+def create_server(host: str, port: int, keymap: dict, photo: bytes,
+                  stats_path: Path):
+    index = keymap_index(keymap)
+    live_html = render_live_html(keymap).encode("utf-8")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path == "/":
+                self.send_body(live_html, "text/html; charset=utf-8")
+            elif path == "/api/stats":
+                payload = json.dumps(stats_payload(stats_path, index),
+                                     separators=(",", ":"))
+                self.send_body(payload.encode("utf-8"),
+                               "application/json; charset=utf-8")
+            elif path == "/photo.png":
+                self.send_body(photo, "image/png", "max-age=3600")
+            elif path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self.send_error(404)
+
+        def send_body(self, body: bytes, content_type: str,
+                      cache: str = "no-store"):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def serve(args: argparse.Namespace) -> int:
+    photo_path, keymap_path = load_assets(args.assets)
+    keymap = load_keymap(keymap_path)
+    try:
+        photo = photo_path.read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"g915heatmap: cannot read {photo_path}: {exc}") from exc
+
+    stats_path = (Path(args.stats_file).expanduser()
+                  if args.stats_file else default_stats_path())
+
+    try:
+        server = create_server(args.host, args.port, keymap, photo, stats_path)
+    except OSError as exc:
+        print(f"g915heatmap: cannot listen on {args.host}:{args.port}: {exc}",
+              file=sys.stderr)
+        print("Try --port 8788.", file=sys.stderr)
+        return 1
+
+    display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+    if ":" in display_host and not display_host.startswith("["):
+        display_host = f"[{display_host}]"
+    url = f"http://{display_host}:{server.server_port}/"
+
+    print(f"Live heatmap: {url}")
+    print(f"Stats file:   {stats_path}")
+    if not stats_path.is_file():
+        print("Waiting for live stats. Install/restart g915fix 1.2.0 "
+              "(sudo ./install.sh), or pass --stats-file PATH.")
+    print("Ctrl+C to stop.")
+
+    if args.open:
+        threading.Timer(0.3, webbrowser.open, [url]).start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        server.server_close()
+    return 0
+
+
+def build_report(args: argparse.Namespace) -> Report:
+    photo_path, keymap_path = load_assets(args.assets)
 
     if args.log:
         lines, source = read_log(Path(args.log).expanduser())
@@ -507,8 +987,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("-o", "--output", default="g915fix-heatmap.html",
                         help="output HTML path")
     parser.add_argument("--title", default="G915X keyboard stutter heatmap")
-    parser.add_argument("--open", action="store_true", help="open the report with xdg-open")
+    parser.add_argument("--open", action="store_true",
+                        help="open the report (or live page) with xdg-open")
+    parser.add_argument("--serve", action="store_true",
+                        help="run a live dashboard from the g915fix stats file")
+    parser.add_argument("--stats-file", metavar="FILE",
+                        help="live stats file for --serve (default: auto-detect)")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="live server bind address")
+    parser.add_argument("--port", type=int, default=8787,
+                        help="live server port")
     args = parser.parse_args(argv)
+
+    if args.serve:
+        if args.log:
+            parser.error("--serve reads the live stats file; --log is for the static report")
+        return serve(args)
+    if args.stats_file:
+        parser.error("--stats-file is only used with --serve")
 
     report = build_report(args)
     html_text = render_html(report)
