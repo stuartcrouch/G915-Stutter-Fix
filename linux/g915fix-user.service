@@ -1,0 +1,11 @@
+[Unit]
+Description=G915/G915X keyboard chatter filter (user session)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/g915fix --config %h/.config/g915fix/config
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

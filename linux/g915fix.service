@@ -1,0 +1,25 @@
+[Unit]
+Description=G915/G915X keyboard chatter filter (evdev/uinput)
+Documentation=file:/usr/local/share/doc/g915fix/README.md
+After=systemd-udevd.service
+Before=display-manager.service
+
+[Service]
+Type=simple
+# uinput is normally loaded by modules-load.d, but retry here for a rescue
+# boot or a system that has it blacklisted by default.
+ExecStartPre=-/sbin/modprobe uinput
+ExecStart=/usr/local/bin/g915fix --config /etc/g915fix.conf
+Restart=always
+RestartSec=2
+Nice=-5
+OOMScoreAdjust=-500
+
+# The daemon only reads /dev/input, writes /dev/uinput and reads its config.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented in this file.
 
+## [Linux 1.0.0] - 2026-12-12
+
+### Added
+- **Linux port** in `linux/`. The Windows filter runs in a low-level keyboard hook and the macOS
+  port in a `CGEventTap`; Linux has no equivalent user-mode hook, so the daemon works one layer
+  lower: it takes an exclusive `EVIOCGRAB` on the physical keyboard, applies the same
+  `BlockRepress` / `BlockRelease` debounce state machine, and forwards the surviving events through
+  a `uinput` clone. Filtering below X11/Wayland means native apps, XWayland, the console and games
+  reading evdev directly all see the cleaned-up stream.
+- **No runtime dependencies.** Pure C11 against the kernel's evdev/uinput interfaces, built with
+  `make`. Ships a systemd system unit (starts before the display manager, so the login screen is
+  covered), a per-user unit, a udev rule and an installer/uninstaller. The configuration file keeps
+  the same concepts and key names as the Windows/macOS versions, with `threshold.<KEY>` per-key
+  overrides.
+- **Device selection and diagnostics.** `--list` shows every input device and which ones match;
+  `--monitor` prints the raw key edges and whether the current threshold would filter them without
+  grabbing anything; `--device`, `--match`, `--mode` and `--threshold` override the config.
+- **Hardware fidelity.** The clone copies the keyboard's name, id and capabilities, mirrors
+  CapsLock/NumLock/ScrollLock LEDs back to the physical device, forwards keys already held when it
+  attaches, and rescans when a wireless keyboard sleeps or a KVM switches away.
+- **Tests.** A pure state-machine suite (`make test`), a uinput end-to-end test that runs the real
+  daemon against a synthetic keyboard and grabs its own virtual device so it cannot type into the
+  desktop, and `make vm-test`, which runs that integration test in a throwaway QEMU VM for hosts
+  that cannot load `uinput` before rebooting.
+
+### Not ported
+- Mouse-button debouncing, the heatmap, profiles and game auto-switching, the update checker and the
+  tray UI. This port is the keyboard filter; the mouse, consumer-control and system-control
+  interfaces of a G915/G915X are never grabbed.
+
 ## [3.4.0] - 2026-08-19
 
 ### Added

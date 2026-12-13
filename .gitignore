@@ -421,3 +421,6 @@ FodyWeavers.xsd
 # macOS Swift build artifacts
 macos/.build/
 macos/dist/
+
+# Linux daemon build artifacts
+linux/build/
