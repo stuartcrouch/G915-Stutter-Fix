@@ -5,6 +5,7 @@
 # make install    install the binary only (use install.sh for systemd/udev)
 
 CC ?= cc
+PYTHON ?= python3
 PKG_CONFIG ?= pkg-config
 
 CFLAGS ?= -O2 -g
@@ -20,7 +21,7 @@ BUILD := build
 SOURCES := src/filter.c src/keynames.c src/config.c src/log.c src/g915fix.c
 OBJECTS := $(SOURCES:src/%.c=$(BUILD)/%.o)
 
-.PHONY: all test unit-test integration-test vm-test clean install
+.PHONY: all test unit-test integration-test heatmap-test heatmap vm-test clean install
 
 all: $(BUILD)/g915fix
 
@@ -52,7 +53,19 @@ test: $(BUILD)/g915fix $(BUILD)/filter_tests $(BUILD)/keynames_tests \
 	$(BUILD)/filter_tests
 	$(BUILD)/keynames_tests
 	$(BUILD)/config_tests
+	@if command -v $(PYTHON) >/dev/null 2>&1; then \
+		$(PYTHON) tests/heatmap_tests.py; \
+	else \
+		echo "heatmap_tests: SKIP ($(PYTHON) not installed)"; \
+	fi
 	$(BUILD)/proxy_test $(BUILD)/g915fix
+
+heatmap-test:
+	$(PYTHON) tests/heatmap_tests.py
+
+heatmap:
+	$(PYTHON) tools/g915heatmap.py
+
 
 unit-test: $(BUILD)/filter_tests $(BUILD)/keynames_tests $(BUILD)/config_tests
 	$(BUILD)/filter_tests

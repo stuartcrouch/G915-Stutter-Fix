@@ -1,508 +1,396 @@
-# G915-Stutter-Fix
+# G915 Stutter Fix — Linux
 
-**A tiny, user-mode keyboard filter that makes a stuttering keyboard feel brand new again.**
+A Linux fork of **[G915-Stutter-Fix](https://github.com/lucduguaysita/G915-Stutter-Fix)**.
+The upstream app fixes G915/G915X keyboard chatter on Windows (and has a macOS
+port); this fork brings the same debounce behaviour to Linux. It grabs the
+physical keyboard with `EVIOCGRAB`, applies the `BlockRepress` / `BlockRelease`
+state machine, and forwards the surviving events through a `uinput` clone.
 
-Some Logitech G915/G915X units (and other keyboards with the same defect) emit *impossible* HID
-sequences, phantom key repeats and double-presses that arrive faster than any human could ever
-type. The result is maddening: `thiss becomess thiis`, a held `Ctrl` that randomly lets go
-mid-shortcut, a game character that won't keep walking. `G915-Stutter-Fix` sits quietly in your
-system tray, watches the keyboard at the lowest user-mode level Windows allows, and silently drops
-those invalid events *before* they ever reach your applications.
+Because it works at the evdev layer, it filters **below X11, Wayland, Proton/Wine,
+the console and raw-input games** — not just one session's user-mode input.
 
-No drivers. No firmware flashing. No registry surgery. The only thing it ever sends over the network
-is an optional version check at startup, which you can disable to keep it fully offline. Close the
-app and your system is exactly as it was. User reports confirm it eliminates the stutter/double-keypress
-problem on affected G915/G915X units, and it's small enough to read end-to-end in a coffee break.
-
-> **Version 3.4.0**, Windows 10/11 x64 · .NET Framework 4.8 · MIT licensed · offline (optional startup version check, can be disabled)
+> **Linux 1.1.0** · C11 daemon, no runtime dependencies · optional Python 3
+> heatmap · MIT licensed · fully offline
 >
-> **macOS:** see [`macos/README.md`](macos/README.md) — native menu-bar filter (same debounce algorithm via `CGEventTap`).
+> Fork: `stuartcrouch/G915-Stutter-Fix`, branch **`linux`** (default) ·
+> upstream: [`lucduguaysita/G915-Stutter-Fix`](https://github.com/lucduguaysita/G915-Stutter-Fix)
 >
-> **Linux:** see [`linux/README.md`](linux/README.md) — evdev/uinput daemon (same debounce algorithm) that filters below X11 and Wayland, so raw-input games get it too. Build with `make -C linux`; install with `sudo linux/install.sh` (or `linux/install.sh --user`).
+> [Full Linux documentation](linux/README.md) · [Upstream Windows/macOS README](README.upstream.md)
 
 ---
 
-## Tools
+## Why this fork
 
-| Tool | Description |
-|---|---|
-| `KeyboardRepeatFilter.exe` | Runs in the system tray and silently filters stutter/duplicate keypresses (and, optionally, chattering mouse clicks) in real time. **Windows.** |
-| `macos/G915StutterFix.app` | Native macOS menu-bar filter (BlockRepress / BlockRelease). Build with `macos/Scripts/build.sh`. |
-| `linux/g915fix` | Native Linux evdev/uinput daemon (BlockRepress / BlockRelease) for X11, Wayland, the console and raw-input games. Build with `make -C linux`; see [`linux/README.md`](linux/README.md). |
-| `KeyboardHeatmap.exe` | Companion CLI that reads the filter log and generates a self-contained HTML heatmap, overlaying filtered key/click counts directly on photos of a G915X keyboard and G502X Plus mouse, great for *seeing* which keys misbehave. A classic HTML keyboard layout is still available as a fallback. |
-| `GameListUpdater.exe` | Network-isolated companion, launched on demand from the tray, that downloads Discord's public detectable-games list and writes `games.txt` for the auto-switch-profiles-for-games feature. |
+The upstream application uses a Windows low-level keyboard hook and the macOS
+port a `CGEventTap`. Linux has no equivalent user-mode hook. This fork therefore
+works one layer lower, at the kernel's input interface:
 
----
-
-## What's new in 3.4.0
-
-- **Logging no longer runs on the hook threads.** With `"LogLevel": "Trace"`, every filtered key and
-  click was written to disk from inside the low-level hook callback. Windows blocks the session's
-  raw input thread until a hook callback returns, so on a busy disk that could turn a log line into
-  input lag felt outside this app. Log lines now hand off to a background writer that the hook
-  threads never wait on; the worst observed cost on the hook thread dropped from 0.535ms to
-  0.017ms, with no dependence on disk state at all. Nothing about the log format changed.
-- **`FilterSyntheticKeys` (opt-in, off by default).** For a machine you reach over remote desktop
-  (RDP, RustDesk, VNC), where the real keyboard's keystrokes arrive as injected input and are
-  therefore passed through untouched, this switch lets that machine debounce them anyway. Filtering
-  on the machine the keyboard is attached to is still the reliable answer; see
-  [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) for what the switch costs.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 3.3.1
-
-- **Synthetic keystrokes are no longer filtered.** Grammarly's inline corrections, TextExpander,
-  Espanso, and similar tools retype text using Windows' synthetic-input API (`SendInput`) rather than
-  a real keyboard. A fast or repeated-letter retype used to look identical to keyboard chatter and get
-  dropped. Windows tags synthetic keystrokes distinctly from physical ones, and the filter now
-  recognises that tag and always lets them through, `BurstBypass` or not, no configuration needed.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 3.3.0
-
-- **Photo-realistic heatmap** (idea contributed by [**@Timmaykc**](https://github.com/Timmaykc)). The
-  heatmap now overlays filtered key/click counts directly on real photos of a G915X keyboard and G502X
-  Plus mouse instead of a generic diagram, so you can see exactly which physical keys and buttons are
-  misbehaving. There is no per-SKU detection: the same two photos are used regardless of your actual
-  keyboard/mouse model. Pick **Tray → Heatmap → Generate report** for the photo layout, or **Generate
-  report (classic)** for the original HTML keyboard diagram.
-- **Worst-offenders tooltip** (also suggested by [**@Timmaykc**](https://github.com/Timmaykc)). Hovering
-  over a day in the daily filtered-event table now shows a tooltip listing that day's top misbehaving
-  keys, most-filtered first.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 3.2.0
-
-- **Auto-switch profiles for games** (contributed by [**@Timmaykc**](https://github.com/Timmaykc)).
-  Turn on **Tray → Game profile switching** and the app watches for a running game and temporarily
-  activates a matching profile, reverting to your base profile when the game closes. World of Warcraft
-  maps to the **WoW** profile out of the box; any other detected game uses `DefaultGameProfile`
-  (`gaming`). A manual profile pick while a game runs holds until the game closes and is not saved as
-  your startup default. It is **off by default**: with it off, the resident app neither watches
-  processes nor makes any new network request. The game list comes from Discord's public
-  detectable-games list, fetched on demand by the network-isolated `GameListUpdater.exe`.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 3.1.0
-
-- **Boot straight into a profile.** Selecting a profile from **Tray → Profile** now also makes it
-  your startup profile: it is remembered in `config.json` (`DefaultProfile`) and loaded on every
-  launch, including at Windows sign-in via **Autostart**. Pick **(default) config** to clear it.
-- **CapsLock is never filtered.** As a toggle key, a swallowed CapsLock event could leave its state
-  and indicator light out of sync (and need a restart to recover). It is now always excluded in every
-  mode, with nothing to configure, so that can't happen.
-- **Startup update check.** The app makes one best-effort request to the GitHub releases API to see
-  whether a newer version exists. With notifications on you get a toast; the **About** box always
-  shows the status (latest, newer available, could not check) and never blocks on the network. No data
-  is sent and nothing is downloaded. Set `"CheckForUpdates": false` to stay fully offline.
-- **Hardware-token support (`BurstBypass`, opt-in).** A security key like a **YubiKey** "types" a
-  one-time password at machine speed, and repeated characters in it (such as two `u`s) were being
-  dropped as stutters, breaking sign-in. Enable `"BurstBypass": true` and the filter recognises the
-  machine-speed burst and steps aside for its duration. Off by default; a normal keyboard never trips
-  it. (Snippet expanders such as TextExpander and Espanso, and tools like Grammarly, no longer need
-  this at all — see below.)
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 3.0.2
-
-- **Fixed key handling broken by 3.0.1 in *Protect held keys* mode.** The 3.0.1 release sent the
-  re-emitted key-up by scan code alone, which made Windows re-derive the key from the scan code plus
-  NumLock, layout, and the extended-key flag. That guess did not always match the original key, so
-  keys stuck down at the system level: **Alt+Tab reversed**, **Escape** acted like a window switch,
-  and the **numpad** stopped working (worst on AZERTY). The release is now sent by the original
-  virtual key again, while still carrying the captured hardware scan code, so the system releases the
-  exact key that was pressed **and** games reading by scan code (DirectInput/Raw Input, **World of
-  Warcraft** included) still see a clean release.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 3.0.1
-
-- **Held game keys fixed in *Protect held keys* mode.** This mode re-emits a withheld key-up
-  itself, but it sent the release by virtual key with no scan code. Games that read the keyboard by
-  hardware scan code (DirectInput/Raw Input, **World of Warcraft** included) never saw a clean
-  release, so a key like **Space** (jump) or **Z** on an AZERTY layout would desync and stop working.
-  The synthetic release is now sent by scan code, captured from the real key-down and keeping the
-  extended-key flag, so games treat it exactly like a physical key-up.
-- **Bundled `WoW.json` profile.** A ready-made World of Warcraft profile that works on both **AZERTY
-  and QWERTY** layouts: *Protect held keys* mode with a tight 12 ms release on the movement keys
-  (**Z/Q** and **W/A** plus shared **S/D**), **Space**, left **Shift**, and right **Ctrl**. Switch to
-  it live from **Tray → Profile → WoW**.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 3.0.0
-
-- **Mouse-button debouncing.** A chattering mouse switch turns one physical click into a phantom
-  double-click; the same low-level technique that fixes the keyboard now fixes the mouse. An
-  optional `WH_MOUSE_LL` hook drops a button press that arrives within a threshold of that button's
-  previous release, covering the left, right, middle, and both side (X1/X2) buttons.
-- **Off by default, one click to enable.** Keyboard-only users are unaffected. Turn it on from the
-  new **Enable mouse click debounce** tray item (persisted to `config.json`), tune the window with
-  `MouseMinRepeatIntervalMs` (default **50 ms**, below an intentional double-click), and exclude
-  specific buttons with `ExcludedMouseButtons`.
-- **Profiles, with a ready-made Gaming profile.** Keep multiple configs side by side and switch live
-  from **Tray → Profile** (the startup `config.json` is marked **(default)**). A bundled
-  **`gaming.json`** ships tuned for movement: *Protect held keys* mode so a chattering key can't drop
-  your held W/A/S/D, with a tight 12 ms release on **W/A/S/D and crouch (right Ctrl)** while action
-  keys stay protected.
-- **Sticky "Run as administrator."** A new **Always run as administrator** tray toggle (`RunAsAdmin`)
-  relaunches elevated on every launch, so the hook can filter elevated windows without re-choosing it
-  each time.
-- **A richer heatmap.** The report now draws the **modifier row** (Ctrl/Win/Alt/Space/Fn/Menu) and
-  both **Shift** keys, adds a stylized **mouse graphic** with per-button counts, and a new
-  `HeatmapDays` setting limits it to the last *N* days.
-- **Sticky Keys fix.** A chattering **Shift** no longer leaves unbalanced key-ups that spuriously
-  triggered the Windows Sticky Keys prompt (a problem that showed up especially over high-latency
-  RDP).
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 2.1.0
-
-- **Restart as administrator.** A new tray menu item (shown only while running unelevated)
-  relaunches the app with administrator rights via a UAC prompt, so the keyboard hook can also
-  filter input for **elevated windows** instead of being bypassed for them (UIPI). The
-  elevated-window notice is now clickable and triggers the same relaunch.
-- **A more readable elevated-window notice.** The popup stays up longer and pauses its
-  auto-dismiss countdown while the pointer is over it, so you can actually read and click it.
-- **A smoother admin handoff.** The single-instance guard now waits briefly for the mutex instead
-  of exiting immediately, so the restart-as-admin handoff no longer trips the singleton and kills
-  the new elevated instance.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## What's new in 2.0.0
-
-Version 2.0 is a substantial upgrade over the 1.x line. Highlights:
-
-- **Two filter modes, switchable from the tray.** The classic mode stops duplicate characters;
-  the new **Protect held keys** mode keeps `Ctrl`/`Shift` and game movement keys logically held
-  through a bounce, so shortcuts and sprint keys stop breaking.
-- **Human-readable config.** Exclude keys and set per-key thresholds by **name** (`Back`,
-  `Return`, `I`, `Ctrl`) instead of cryptic virtual-key numbers. Typing `Ctrl` covers *both* the
-  left and right keys automatically.
-- **A genuinely useful heatmap.** A warm "ember" color ramp, a dynamic green→yellow→crimson
-  daily-activity chart, an automatic "busiest row" flag, and a banner that warns you about typos
-  in your config.
-- **It tells you when it can't help.** When you focus a window running **as administrator**,
-  Windows forbids a normal-user filter from touching its input. Instead of looking broken, the
-  app turns its tray icon yellow, shows a brief (non-focus-stealing) notice, and logs it, then
-  silently recovers when you switch back.
-- **Everything important is one click away.** Filter mode, the notice popup, and autostart are all
-  toggles in the tray menu, and every choice persists to `config.json`.
-
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
-
----
-
-## Features in detail
-
-### Real-time stutter filtering
-A low-level keyboard hook (`WH_KEYBOARD_LL`) inspects every key event and discards repeats that
-arrive faster than a configurable threshold (default **28 ms**, below the biomechanical limit of a
-real double-tap). Filtering is per-key configurable and certain keys (Backspace, Enter, volume) are
-excluded by default so legitimate fast input is never touched. **CapsLock is always excluded** in
-every mode, since dropping one of its events could desync the toggle and its indicator light.
-
-### Two filter modes
-- **Block double presses** (`BlockRepress`, default), blocks the spurious *re-press*, so one tap
-  produces one character. Ideal for normal typing.
-- **Protect held keys** (`BlockRelease`), withholds the spurious *release*, so a held modifier or
-  movement key stays down through a bounce. Ideal for `Ctrl`/`Shift` shortcuts and gaming, at the
-  cost of a few milliseconds of release latency.
-
-Switch between them live from **Tray → Filter mode**; the choice is saved and applied immediately.
-
-### Mouse-button debouncing
-A worn or chattering mouse switch turns a single physical click into a phantom double-click. The
-same idea that fixes the keyboard fixes the mouse: an optional low-level mouse hook
-(`WH_MOUSE_LL`) drops a button press that arrives within a threshold of that button's previous
-release, so one click stays one click. It covers the left, right, middle, and both side (X1/X2)
-buttons, and is **off by default** so keyboard-only users are unaffected. Turn it on from
-**Tray → Enable mouse click debounce** (saved to `config.json`), tune the window with
-`MouseMinRepeatIntervalMs`, and exclude specific buttons with `ExcludedMouseButtons`. The default
-**50 ms** window sits well below an intentional double-click, so real double-clicks are preserved.
-
-> **Note:** the debounce is **generic, not mouse-specific.** It works at the Windows input layer on
-> any standard pointing device's button events, regardless of make, model, or driver. It is not tied
-> to a particular mouse, and there is nothing to configure per device.
-
-### Profiles (with a ready-made Gaming profile)
-Keep more than one configuration side by side. Drop any number of config `.json` files next to the
-app and switch between them live from **Tray → Profile**. Every file that looks like a config (it
-shares our setting names) appears as a selectable profile; the base `config.json` is marked
-**(default)**. Selecting one loads it as the live configuration and applies it instantly, great for
-keeping, say, a precise everyday-typing setup and an aggressive gaming setup a click apart. Selecting
-a profile also makes it your **startup profile** (saved to `config.json` as `DefaultProfile`), so the
-app comes back up on it next time, including at Windows sign-in; pick **(default) config** to clear
-that and start on the base config again.
-
-A **`gaming.json`** profile ships in the box, tuned for movement:
-
-- **Protect held keys** (`BlockRelease`) mode so a chattering key can't drop your held **W/A/S/D**
-  mid-run.
-- Tight **12 ms** per-key release on **W/A/S/D and crouch (right Ctrl)** so stops stay razor-sharp,
-  while tapped action keys keep the full protective threshold.
-- Elevated-window pop-ups off; mouse debouncing left off so it can't swallow rapid clicks.
-
-Activate it from **Tray → Profile → gaming**.
-
-> **Reality check:** see [Gaming and anti-cheat](docs/USAGE.md#gaming-and-anti-cheat) for what a
-> filter can and cannot do in games, kernel-level anti-cheat and Raw Input can keep keystrokes away
-> from any user-mode hook, and no profile changes that.
-
-### Auto-switch profiles for games
-Let a game pick your profile for you. Turn on **Tray → Game profile switching → Auto-switch profiles
-for games** and the app watches for a running game and temporarily activates a matching profile,
-reverting to your base profile the moment the game closes. World of Warcraft maps to the **WoW**
-profile out of the box; every other detected game uses `DefaultGameProfile` (`gaming` by default). You
-can still pick a profile by hand while a game is running, that manual choice holds until the game
-closes and is not saved as your startup default. The status line in the submenu shows what is in
-effect.
-
-Which executables count as "a game" comes from **Discord's public detectable-games list**. Choose
-**Check for game list update** to fetch it: a small, network-isolated companion, `GameListUpdater.exe`,
-downloads the list and writes `games.txt` next to the app. The resident tray app itself never makes
-that call, so with the feature off (the default) nothing new touches the network or watches your
-processes. Configure the mapping with `AutoSwitchProfilesForGames`, `GameProfileMap`, and
-`DefaultGameProfile` in `config.json`.
-
-> This feature was contributed by [**@Timmaykc**](https://github.com/Timmaykc). Thank you!
-
-### Friendly, forgiving configuration
-`ExcludedKeys` and per-key thresholds accept key **names** exactly as they appear in the log, the
-`VK_` prefix is optional and matching is case-insensitive. Generic modifiers (`Ctrl`, `Shift`,
-`Alt`) expand to both the left and right keys. Raw numeric virtual-key codes still work as an escape
-hatch, and unrecognized names are reported in the log rather than failing silently.
-
-### Elevated-window awareness
-Windows security (UIPI) prevents a normal-user hook from filtering input to **administrator**
-windows. The app detects this state, turns the tray icon **yellow** with a plain-language tooltip,
-shows a brief focus-safe corner notice (toggleable), and records it in the log, recovering
-automatically when a normal window regains focus.
-
-### Hardware-token support
-A security key that "types" a one-time password (a **YubiKey** tap or hold) sends its characters at
-machine speed, and those codes often contain repeated characters that the filter can mistake for a
-stutter and drop, breaking authentication. Set `"BurstBypass": true` in `config.json` and the filter
-recognises a sustained burst of keystrokes far faster than a human can type and steps aside for its
-duration, so every character (repeats included) passes through. It is **off by default** with no tray
-toggle, since a normal keyboard never reaches the burst threshold. See
-[Hardware tokens](docs/USAGE.md#hardware-tokens-yubikey-and-similar) for the one edge case it cannot
-fully cover.
-
-This setting is only for genuine hardware. Snippet expanders (TextExpander, Espanso), Grammarly's
-inline corrections, and similar tools don't use a real keyboard at all: they retype text through
-Windows' synthetic-input API (`SendInput`), which Windows tags distinctly from a physical key press.
-The filter recognises that tag and always lets such keystrokes through, `BurstBypass` or not, so
-these tools need no configuration. The one situation where that rule works against you is a
-remote-desktop session, where the keystrokes of the person at the keyboard also arrive tagged as
-synthetic; see `FilterSyntheticKeys` in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
-
-### Update checking
-On startup the app makes a single best-effort request to the GitHub releases API to see whether a
-newer version is out. If one is, and notifications are on, a brief toast points you to the release
-page; the **About** box always reports the status (latest, newer available, could not check, or
-disabled) and only reads the cached result, so it opens instantly and never waits on the network. No
-data is sent and nothing is downloaded or installed. This is the only outbound network access the app
-makes, and `"CheckForUpdates": false` turns it off so the app stays **100% offline**.
-
-### Diagnostic heatmap
-`KeyboardHeatmap.exe` turns your filter log into a beautiful, self-contained HTML report so you can
-see exactly which keys (and which days) are the worst offenders.
-
----
-
-## Heatmap
-
-A diagnostic visualization showing which keys generate filtered/duplicate events, rendered with a
-warm ember intensity ramp (light and dark themes), a "busiest row" flag, summary stat cards, an
-optional daily-activity chart, and a banner that surfaces any configuration warnings found in the
-log.
-
-### Photo layout (default)
-Filtered key/click counts overlaid directly on photos of a G915X keyboard and G502X Plus mouse (see
-[What's new in 3.3.0](#whats-new-in-330)).
-
-<img width="880" alt="Keyboard Repeat Filter heatmap report, photo layout" src="docs/Heatmap new.png" />
-
-### Classic layout
-The original diagram-style report, still available via **Generate report (classic)** or the
-`-classic` flag.
-
-<img width="880" alt="Keyboard Repeat Filter heatmap report, 2.0 ember theme" src="docs/heatmap.png" />
-
-| Argument | Default | Description |
-|---|---|---|
-| `logFile` | `KeyboardRepeatFilter.log` in the current dir (or `LogFilePath` from `config.json`) | Path to the filter log file. |
-| `outputFile` | `KeyboardHeatmap.html` next to the log file | Path for the generated HTML report. |
-| `-v` / `--v` | off | Include the **Daily filtered event count** section in the output. |
-
-**Examples:**
-
-```bash
-# Generate a heatmap from the default log file
-KeyboardHeatmap.exe
-
-# Generate a heatmap from a specific log file
-KeyboardHeatmap.exe "C:\temp\KeyboardRepeatFilter.log"
-
-# Generate a heatmap including the daily filtered-event chart
-KeyboardHeatmap.exe -v
+```
+physical keyboard ──EVIOCGRAB──► g915fix ── debounce ──► uinput clone ──► X11 / Wayland / Proton / console
 ```
 
-The report is a single `.html` file with no external dependencies, open it in any browser. On
-success, `KeyboardHeatmap.exe` opens it for you automatically.
+The clone copies the keyboard's name, vendor/product id and capabilities, so
+desktop settings and games treat it as the same keyboard. Stopping the daemon
+releases the physical device; nothing is permanently changed.
 
----
+The Windows and macOS sources are untouched. All new code lives in `linux/`, so
+the fork can rebase on upstream and the port can be proposed upstream later.
 
-## Quick Start
+## What it does
 
-### KeyboardRepeatFilter
+- Drops phantom double-presses and double-spaces (`BlockRepress`, the default).
+- Keeps a held Ctrl/Shift or movement key held through a phantom release
+  (`BlockRelease`, optional; adds up to the threshold to each release).
+- Per-key thresholds, so a noisy space bar can be tightened without changing
+  the letters.
+- Excludes CapsLock (always) and Backspace/Enter (by default).
+- Optional machine-speed burst bypass for hardware tokens (YubiKey and similar).
+- Mirrors CapsLock/NumLock/ScrollLock LEDs back to the physical keyboard.
+- Handles wireless sleep, KVM switches and reconnects.
+- Filters only the keyboard interface of a G915/G915X by default — not its mouse,
+  consumer-control or system-control siblings.
+- Ships a systemd system service (covers the login screen), a per-user service,
+  a CLI (`--list`, `--monitor`) and a heatmap report.
 
-1. Build the solution in `Release` mode (or download a release).
-2. Open the `releases` folder after the build completes.
-3. Ensure it contains `KeyboardRepeatFilter.exe`, `KeyboardHeatmap.exe`, `Newtonsoft.Json.dll`,
-   `config.json`, and the bundled `gaming.json` and `WoW.json` profiles.
-4. Copy those files to a writable folder of your choice (for example `C:\Utils\KeyboardRepeatFilter`).
-5. Run `KeyboardRepeatFilter.exe`.
-6. Confirm the tray icon appears and type normally, the stutter should be gone.
+## Install
 
-Right-click the tray icon to switch **Profile**, switch **Filter mode**, toggle **mouse-button
-debouncing**, toggle the notice popup, enable **Autostart**, or launch the heatmap.
+### Requirements
 
-#### "Unknown publisher" is normal
+- Linux with `evdev` and `uinput` (`CONFIG_INPUT_UINPUT=m` or `=y`).
+- `gcc` and `make` to build; no runtime dependencies.
+- `systemd` for the service install (the daemon itself runs anywhere).
+- Root for the system service. A per-user install needs read access to
+  `/dev/input/event*` and write access to `/dev/uinput`.
+- Python 3 only for the optional heatmap tool.
 
-The first time you run `KeyboardRepeatFilter.exe`, Windows may show one or both of these prompts:
+### System service (recommended)
 
-- **User Account Control** ("Do you want to allow this app to make changes?") listing
-  **Publisher: Unknown**, with a yellow banner.
-- **SmartScreen** ("Windows protected your PC") with a **Run anyway** option hidden behind
-  **More info**.
+```bash
+git clone https://github.com/stuartcrouch/G915-Stutter-Fix
+cd G915-Stutter-Fix/linux
+sudo ./install.sh
+```
 
-This is expected and harmless. The executables are not code-signed, so Windows cannot display a
-verified publisher name. Code-signing certificates cost money and need renewing every year, which
-isn't justified for a tiny, open-source, fully offline utility. Nothing about these warnings
-indicates the app is unsafe.
+The installer builds the daemon and installs:
 
-To run it: on the **UAC** prompt click **Yes**; on the **SmartScreen** prompt click **More info**,
-then **Run anyway**. If you'd rather verify before trusting it, the complete C# source is in the
-`src` folder, the only network access is an optional version check you can disable
-(`"CheckForUpdates": false`), and you can build the executables yourself from source (see
-[Build Environment](#build-environment)).
+| Path | Purpose |
+| --- | --- |
+| `/usr/local/bin/g915fix` | the daemon |
+| `/etc/g915fix.conf` | configuration (kept on upgrade) |
+| `/etc/systemd/system/g915fix.service` | starts at boot, before the display manager |
+| `/etc/udev/rules.d/99-g915fix.rules` | lets the seat user use `uinput` and open the virtual keyboards |
+| `/etc/modules-load.d/uinput.conf` | loads `uinput` at boot |
+| `/usr/local/share/doc/g915fix/README.md` | the full Linux documentation |
 
-#### Antivirus false positives
+It also restarts an already-running service, so a reinstall actually loads the
+new binary. Check it:
 
-Some antivirus products (BitDefender has been reported) may flag or quarantine the executables. This
-is a **false positive**, and it comes from two harmless facts about the app, not from anything
-malicious:
+```bash
+systemctl status g915fix
+journalctl -u g915fix -f
+```
 
-- The executables are **not code-signed** (see "Unknown publisher" above), so they carry no
-  publisher reputation that a scanner can trust.
-- The app is, by design, a **low-level keyboard hook** (`WH_KEYBOARD_LL`). That is the same Windows
-  API a keylogger would use, so heuristic/behavioral engines flag the *technique* even though this
-  app only discards stutter events and never records or transmits keystrokes (see
-  [Is this safe?](FAQ.md) in the FAQ).
+The system service starts before the display manager, so it also filters the
+greeter/login screen.
 
-The release itself scans clean. On VirusTotal, the v3.0.2 download is reported as
-[**0 / 92** security vendors flagging it](https://www.virustotal.com/gui/url/12238663a35da5da28a291dbdea3077d420a0a644a08136c470507a846e0fa49/detection):
+### Per-user service (no root)
 
-> No security vendors flagged this URL as malicious.
+```bash
+./install.sh --user
+```
 
-If your antivirus quarantines it, you can:
+Installs `~/.local/bin/g915fix`, `~/.config/g915fix/config` and a systemd user
+unit that starts when you log in. It does **not** cover the login screen. For LED
+mirroring, install the udev rule once (the installer prints the command) or add
+your user to the `input` group. Do not run the system and user services together.
 
-1. **Verify it yourself** by uploading the release `.zip` (or the URL) to
-   [VirusTotal](https://www.virustotal.com).
-2. **Add an exclusion** for the folder you run it from (for example
-   `C:\Utils\KeyboardRepeatFilter`) in your antivirus settings.
-3. **Report the false positive** to your vendor so it gets whitelisted. BitDefender users can submit
-   the sample at the
-   [BitDefender false-positive form](https://www.bitdefender.com/consumer/support/answer/29358/).
-4. **Build it yourself** from the `src` folder if you'd rather not run a prebuilt binary at all.
+### Manual run
 
-### KeyboardHeatmap
+```bash
+make
+sudo ./build/g915fix --config ./g915fix.conf
+```
 
-`KeyboardHeatmap.exe` parses `KeyboardRepeatFilter.log` and produces a single self-contained `.html`
-heatmap, no dependencies required. You can run it directly, or launch it from
-**Tray → Heatmap → Generate report**. (Logging must be enabled, see below.)
+or point it at a device:
 
-> **Tip:** the heatmap is built from the log, so set `"LogLevel": "Trace"` in `config.json` and make
-> sure `LogFilePath` points somewhere writable. If no log exists yet, the tray launcher explains
-> exactly what to do instead of failing silently.
+```bash
+sudo ./build/g915fix --device /dev/input/event2 --threshold 28
+```
 
-## Configuration at a glance
+`Ctrl+C` releases the keyboard and removes the virtual device.
 
-Everything is controlled by `config.json` next to the executable. Full reference and examples live in
-[`docs/USAGE.md`](docs/USAGE.md); the short version:
+### If `uinput` is missing
 
-| Setting | Default | Purpose |
-|---|---|---|
-| `LogLevel` | `Info` | `Trace` logs every filtered key (needed for the heatmap). |
-| `LogFilePath` | `C:/Temp/KeyboardRepeatFilter.log` | Where the log is written. |
-| `DefaultProfile` | _(none)_ | Profile to load automatically at startup; normally set for you by selecting one in **Tray → Profile**. |
-| `HeatmapDays` | `all` | Heatmap window: `all`, or a number of days back from now to chart (older entries skipped). |
-| `FilterMode` | `BlockRepress` | `BlockRepress` (stop double presses) or `BlockRelease` (protect held keys). |
-| `ShowElevatedWindowNotice` | `true` | Show the brief popup when an admin window is focused. |
-| `RunAsAdmin` | `false` | Relaunch elevated on every launch (UAC prompt each time). Toggle from the tray. |
-| `MinRepeatIntervalMs` | `28.0` | Repeats faster than this are treated as stutter. |
-| `BurstBypass` | `false` | Opt-in: step aside during machine-speed input bursts so hardware tokens (YubiKey) keep repeated characters. Not needed for snippet expanders (TextExpander, Espanso) or Grammarly: those retype via synthetic keystrokes, which the filter always lets through regardless of this setting. |
-| `FilterSyntheticKeys` | `false` | Opt-in: also debounce keystrokes injected by other software. Only for a machine you reach over remote desktop (RDP, RustDesk, VNC), where the real keyboard's events arrive injected; it also debounces remappers and text expanders on that machine, and the timing has crossed a network. |
-| `CheckForUpdates` | `true` | One startup version check against GitHub; set `false` to stay fully offline. |
-| `ExcludedKeys` | `["Back", "Return"]` | Keys never filtered, by name or number (CapsLock is always excluded). |
-| `PerKeyMinRepeatIntervalMs` | `{}` | Per-key threshold overrides, by name or number. |
-| `FilterMouseButtons` | `false` | Enable debouncing of chattering mouse buttons. |
-| `MouseMinRepeatIntervalMs` | `50.0` | Mouse clicks faster than this are treated as chatter. |
-| `ExcludedMouseButtons` | `[]` | Mouse buttons never filtered (`Left`, `Right`, `Middle`, `X1`, `X2`). |
+```bash
+sudo modprobe uinput
+```
 
-The **Filter mode**, **Enable mouse click debounce**, and **Disable nag popups** tray toggles write
-straight back to this file, so the GUI and the config file never disagree.
+If the module is not on disk for the running kernel (typical right after a kernel
+package update), reboot into the installed kernel first. The daemon retries every
+second and attaches as soon as `uinput` appears.
 
----
+## Quick check
 
-## Documentation
+```bash
+./build/g915fix --list
+```
 
-- Usage and configuration: [`docs/USAGE.md`](docs/USAGE.md)
-- Frequently asked questions: [`FAQ.md`](FAQ.md)
-- Change history: [`CHANGELOG.md`](CHANGELOG.md)
-- Troubleshooting: [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md)
-- Security policy: [`SECURITY.md`](SECURITY.md)
-- Smoke test checklist: [`docs/SMOKE_TESTS.md`](docs/SMOKE_TESTS.md)
-- Release process: [`docs/RELEASE.md`](docs/RELEASE.md)
-- Config template: [`config.template.json`](config.template.json)
+A G915/G915X exposes four interfaces; only the keyboard has a space bar and is
+selected:
 
-## Build Environment
+```text
+* /dev/input/event2  Logitech G915 X LS                     keyboard  046d:c356 ...
+  /dev/input/event3  Logitech G915 X LS Mouse               other     046d:c356 ...
+  /dev/input/event4  Logitech G915 X LS Consumer Control    other     046d:c356 ...
+  /dev/input/event5  Logitech G915 X LS System Control      other     046d:c356 ...
+```
 
-- IDE: Visual Studio 2026
-- Target framework: .NET Framework 4.8
-- OS used for development: Windows 11 x64
-- The solution builds `KeyboardHeatmap` first and copies it next to the main app automatically, so
-  the **Generate report** menu item works straight from a fresh build (Debug or Release).
+## Test it
+
+### Unit and parser tests
+
+```bash
+cd linux
+make test
+```
+
+This builds the daemon and runs:
+
+- `filter_tests` — the exact Windows/macOS press sequences against the state machine.
+- `keynames_tests` and `config_tests` — key aliases and every configuration setting.
+- `heatmap_tests` — the journal parser, Linux→photo key mapping and HTML renderer.
+- `proxy_test` — the end-to-end uinput test. It creates a synthetic keyboard,
+  runs the real daemon against it, and checks chatter suppression, clean taps,
+  CapsLock exclusion, LED mirroring, release timing, and that a second
+  non-matching keyboard is left alone. It grabs its own virtual device first, so
+  it cannot type into your desktop. It **skips** (exit 0) without input-device
+  access.
+
+For the full host integration test, run it as root:
+
+```bash
+sudo ./build/proxy_test ./build/g915fix
+```
+
+### VM test
+
+If the host cannot load `uinput` (for example, right after a kernel update),
+run the same integration test in a throwaway QEMU VM with no disk and no network:
+
+```bash
+make vm-test
+```
+
+Requires `qemu-system-x86_64`, `zstd`, `cpio` and a kernel tree containing
+`vmlinuz` and `uinput.ko.zst`.
+
+### Live stutter monitor
+
+The service grabs the keyboard while running, so stop it first:
+
+```bash
+sudo systemctl stop g915fix
+./build/g915fix --monitor
+# focus any window and type, especially Space
+# Ctrl+C when done
+sudo systemctl start g915fix
+```
+
+The monitor is read-only: it does not grab or filter. While the service is
+stopped, typing is unfiltered, so you see the raw chatter and whether the current
+threshold would drop it:
+
+```text
+   1.234s  SPACE   press    DROP press   (4.1 ms after release)
+```
+
+If the gaps are larger than 28 ms, raise the threshold (see below).
+
+### Heatmap
+
+`tools/g915heatmap.py` is the Linux counterpart of `KeyboardHeatmap.exe`. It
+reads the service's once-a-minute `filtered ...` summaries and renders a
+self-contained HTML report with:
+
+- the G915X photo with a heat overlay and count on each key,
+- filtered events per day,
+- a per-key table, including keys that are not on the photo.
+
+```bash
+python3 tools/g915heatmap.py --since "7 days ago" --open
+```
+
+From the repository root, use `python3 linux/tools/g915heatmap.py ...`. The report
+is `g915fix-heatmap.html` in the current directory (override with `-o`).
+
+- System service: the default. Per-user service: add `--user`.
+- Saved journal: `journalctl -u g915fix -o short-iso > saved.log` then
+  `--log saved.log`.
+- Permission denied: run the tool with `sudo`, or save the journal as above.
+- The service must log at `info` (the default) or `debug`; `log_level = warn`
+  suppresses the summaries.
+
+The photo and key map come from `KeyboardHeatmap/Assets` in the repository; use
+`--assets DIR` if they live elsewhere. Python 3 is the only requirement.
+
+## Configuration
+
+The service reads `/etc/g915fix.conf` (system) or
+`~/.config/g915fix/config` (user). Edit it and restart:
+
+```bash
+sudo systemctl restart g915fix        # system
+systemctl --user restart g915fix      # user
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `repress` | `repress` drops the phantom re-press; `release` withholds the phantom release. |
+| `threshold_ms` | `28` | Debounce window in milliseconds. |
+| `match` | `G915` | Case-insensitive device-name substring. |
+| `device` | *(none)* | Exact device path; repeatable. When present, `match` is ignored. |
+| `exclude` | `Back`, `Return` | Keys never filtered. `exclude = none` clears the defaults. CapsLock is always excluded. |
+| `threshold.KEY` | | Per-key window, e.g. `threshold.SPACE = 60`. |
+| `burst_bypass` | `false` | Pass machine-speed bursts (YubiKey OTP and similar). |
+| `led_sync` | `true` | Mirror the lock-key LEDs to the physical keyboard. |
+| `keyboard_only` | `true` | Name-matched devices need a space bar before they are attached. |
+| `log_level` | `info` | `error`, `warn`, `info` or `debug`. |
+
+Key names are the Linux `input-event-codes` names, case-insensitive, with or
+without the `KEY_` prefix (`SPACE`, `KEY_SPACE`, `LEFTCTRL`, `F1`, `BTN_LEFT`,
+`57`, `0x39`). `Ctrl`, `Shift`, `Alt` and `Meta` expand to both sides; the
+Windows spellings `Back` and `Return` are accepted.
+
+### Tuning the space bar
+
+The default 28 ms is below the biomechanical limit of a deliberate double-tap,
+so it catches chatter without swallowing real typing. If double-spaces survive:
+
+```ini
+threshold.SPACE = 60
+```
+
+Then restart the service and check `journalctl -u g915fix` (or the heatmap).
+If deliberate fast repeats are being swallowed, lower the value.
+
+### Gaming
+
+- The default `repress` mode adds no delay; it only drops duplicate presses that
+  arrive faster than a human can tap. Mouse input is untouched.
+- If a held movement key or Shift/Ctrl stutters, switch to `release` and use a
+  tight window on those keys:
+
+```ini
+mode = release
+threshold_ms = 28
+threshold.W = 12
+threshold.A = 12
+threshold.S = 12
+threshold.D = 12
+threshold.LEFTSHIFT = 12
+threshold.LEFTCTRL = 12
+```
+
+- The filter sits below Proton/Wine and X11/Wayland, so raw-input games get it
+  too. It does not inject into a game, generate input or modify game files; it is
+  not a macro or a cheat. Anti-cheat vendors make their own decisions.
+- Fortnite's Linux beta (Proton + EAC Linux v2, as of December 2026) runs above
+  this layer; if a game ever fails to see keys, stop the service once to isolate
+  the cause.
+
+## How it works
+
+- The daemon takes an exclusive grab on the physical keyboard, reads its evdev
+  events, runs the same state machine as `src/KeyboardHookFilter.cs`, and writes
+  the survivors to a `uinput` clone.
+- The clone copies the name, id and capabilities, so libinput, desktop keyboard
+  settings and games treat it as the same keyboard.
+- `MSC_SCAN` travels with its key event; if the key is dropped or deferred, its
+  scan code goes with it.
+- LED state is read from the clone and written back to the physical keyboard every
+  200 ms.
+- A keyboard that sleeps, is unplugged or is switched through a KVM is released,
+  rescanned and reattached. Keys already held during an attach are forwarded.
+- The virtual device is created only after a successful grab and destroyed on
+  exit, so a failed start never leaves a dead or duplicate keyboard.
+
+## Differences from upstream
+
+The filter **behaviour** is the same: `BlockRepress` / `BlockRelease`, the same
+thresholds and per-key overrides, `BurstBypass`, `ExcludedKeys`, and CapsLock
+always excluded. `filter_tests` replays the Windows/macOS sequences against the
+Linux state machine.
+
+| Area | Upstream (Windows app + macOS port) | This Linux fork |
+| --- | --- | --- |
+| Filter layer | Windows `WH_KEYBOARD_LL` hook; macOS `CGEventTap` | evdev `EVIOCGRAB` + `uinput` clone |
+| Coverage | The signed-in user's session; Windows raw-input paths can bypass a user-mode hook | Whole input stack: X11, Wayland, the console, Proton/Wine and raw-input games |
+| Language/runtime | C# .NET Framework 4.8; Swift | C11 daemon, no runtime dependencies |
+| UI | Windows tray; macOS menu bar | systemd service + CLI (`--list`, `--monitor`, `--device`, `--threshold`) |
+| Config | JSON | INI-style |
+| Heatmap | `KeyboardHeatmap.exe` | `linux/tools/g915heatmap.py` (Python 3) |
+| Install | `.exe` / `.app` | systemd system or per-user service, udev rule, module-load file |
+| Login screen | Starts at Windows sign-in / macOS login, not the logon UI | System service is ordered before the display manager and covers the greeter |
+| LEDs | Left to the OS/driver | Mirrored between the clone and the physical keyboard |
+| Mouse debounce | Windows only | Not ported |
+| Profiles / game auto-switch | Windows only | Not ported |
+| Update checker | Windows only | Not ported (fully offline) |
+
+The port is additive: no Windows or macOS source was modified. The upstream
+README is preserved as [`README.upstream.md`](README.upstream.md).
+
+### Not ported
+
+- Mouse-button debouncing.
+- Profile switching and game auto-switching.
+- The startup update checker.
+- The Windows tray / macOS menu-bar interface. Use `systemctl`, `journalctl`,
+  `--list`, `--monitor` and the heatmap instead.
+
+## Troubleshooting
+
+**`--monitor` shows only my typing and no events.** The service is running and
+holds the keyboard. Stop it first (`sudo systemctl stop g915fix`), monitor, then
+start it again.
+
+**`permission denied` on `/dev/input/eventX` or `/dev/uinput`.** Use the system
+service (root), or give the user read access to the input devices and write
+access to `uinput` (the udev rule / `input` group).
+
+**`uinput` is missing.** `sudo modprobe uinput`; reboot if the running kernel's
+modules were replaced by an update.
+
+**The daemon grabbed an extra keyboard.** Before 1.0.1 the name match was not
+enforced after opening a device, so every keyboard was attached. Reinstall 1.0.1
+or later. By default only names containing `G915` and having a space bar are
+attached; the ATEN/KVM keyboard is left alone. If you actually use the KVM
+keyboard, add its `/dev/input/by-id/...` path as a second `device` line.
+
+**Only one of the system and user services should run.** The second cannot grab
+the keyboard and will only log retries.
+
+**The keyboard disappears for a moment.** A service restart or wireless reconnect
+releases and recreates the clone; the daemon rescans every second.
+
+**LUKS / initramfs passwords are not filtered.** The daemon starts after the
+initramfs, so typing before the root filesystem is mounted is out of scope.
+
+More detail: [`linux/README.md`](linux/README.md).
+
+## Fork and upstream status
+
+- Fork: <https://github.com/stuartcrouch/G915-Stutter-Fix>
+- Default branch: `linux`
+- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`
+- Upstream: <https://github.com/lucduguaysita/G915-Stutter-Fix> (`main` is the
+  Windows/macOS project)
+- No upstream PR has been opened yet. The Linux port is all new files under
+  `linux/` plus this Linux README, `README.upstream.md` and the changelog entry;
+  an upstream PR can carry the port with the original README plus a short Linux
+  section.
 
 ## License
 
-Released under the **MIT License**, full reuse, modification, and redistribution permitted. The
-complete C# source is in the `src` folder.
+MIT, the same license as the upstream project. See [`LICENSE`](LICENSE).
+The debounce state machine is a port of `src/KeyboardHookFilter.cs`; the Linux
+daemon and heatmap are maintained in this fork.

@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file.
 
+## [Linux 1.1.0] - 2026-12-13
+
+### Added
+- **Linux heatmap tester.** `linux/tools/g915heatmap.py` reads the service's
+  once-a-minute `filtered ...` summaries and renders the G915X photo with per-key
+  heat overlays, filtered events per day and a per-key table. It supports the
+  system and per-user journals, saved logs, `--since`/`--until`, a custom asset
+  directory and `--open`. Python 3 is the only requirement; the daemon remains
+  dependency-free.
+- **Linux-first fork README.** The fork's root README now documents the Linux
+  port, installation, testing, configuration, the heatmap and the differences
+  from the upstream Windows/macOS project. The original upstream README is kept
+  as `README.upstream.md` for reference and for the later upstream PR.
+- Tests for the heatmap parser, Linux-to-photo key mapping and HTML rendering.
+
+### Changed
+- Version 1.1.0. The Linux port remains additive: the code lives under `linux/`,
+  with the root README replaced on the fork branch and the upstream README
+  preserved separately.
+
 ## [Linux 1.0.1] - 2026-12-12
 
 ### Fixed

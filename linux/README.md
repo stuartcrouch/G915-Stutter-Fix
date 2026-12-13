@@ -17,10 +17,12 @@ directly, and raw-input games.
 No drivers, no firmware flashing, no kernel patch. Stopping the daemon releases
 the physical keyboard immediately and leaves the system exactly as it was.
 
-> **Version 1.0.1**, Linux (evdev + uinput) · C11, no runtime dependencies ·
-> MIT licensed · fully offline.
+> **Version 1.1.0**, Linux (evdev + uinput) · C11 daemon, no runtime
+> dependencies · optional Python 3 heatmap · MIT licensed · fully offline.
 >
-> Windows: the repository root. macOS: [`../macos/README.md`](../macos/README.md).
+> Linux fork landing page: [`../README.md`](../README.md). Upstream Windows/macOS
+> README: [`../README.upstream.md`](../README.upstream.md).
+> This file is the full Linux documentation.
 
 ---
 
@@ -40,7 +42,7 @@ the physical keyboard immediately and leaves the system exactly as it was.
 ### System service (recommended)
 
 ```bash
-git clone https://github.com/lucduguaysita/G915-Stutter-Fix
+git clone https://github.com/stuartcrouch/G915-Stutter-Fix
 cd G915-Stutter-Fix/linux
 sudo ./install.sh
 ```
@@ -261,6 +263,47 @@ It prints each key edge and whether the current threshold would filter it:
 
 The monitor never grabs anything, so the desktop keeps working normally.
 
+## Heatmap
+
+`tools/g915heatmap.py` is the Linux counterpart of the Windows
+`KeyboardHeatmap.exe`. It reads the service's once-a-minute `filtered ...`
+summaries and renders a self-contained HTML report with:
+
+- the G915X photo with a heat overlay and count on every key,
+- filtered events per day,
+- a per-key table, including keys that are not on the photo.
+
+```bash
+cd ~/src/G915-Stutter-Fix/linux
+python3 tools/g915heatmap.py --since "7 days ago" --open
+```
+
+The report is `g915fix-heatmap.html` in the current directory; use `-o` to put it
+elsewhere. The photo is embedded, so the file is about 7 MB but opens on its own.
+
+| Option | Purpose |
+| --- | --- |
+| `--since`, `--until` | Passed to `journalctl` (`"7 days ago"`, an ISO date, ...). |
+| `--user` | Read the per-user service journal instead of the system one. |
+| `--log FILE` | Read a saved journal/log instead of running `journalctl`. |
+| `-o FILE` | Output path. |
+| `--assets DIR` | Directory holding `G915X.png` and `G915X.keymap.json`. |
+| `--open` | Open the report with `xdg-open`. |
+
+The heatmap uses the summary lines the daemon writes at `log_level = info` (the
+default) or `debug`; no per-event logging is needed. If `journalctl` reports a
+permission error, run the tool with `sudo`, or save the journal first:
+
+```bash
+journalctl -u g915fix -o short-iso > /tmp/g915fix.log
+python3 tools/g915heatmap.py --log /tmp/g915fix.log
+```
+
+The photo and key boxes come from `KeyboardHeatmap/Assets` in the repository, so
+the tool is run from the checkout (a symlink in `~/.local/bin` also works because
+the script resolves its real path). Python 3 is the only requirement; the daemon
+itself stays dependency-free.
+
 ## Troubleshooting
 
 **`permission denied` on `/dev/input/eventX` or `/dev/uinput`.** Use the system
@@ -294,9 +337,14 @@ second and reattaches.
 **LUKS / initramfs passwords are not filtered.** The daemon runs after the
 initramfs, so typing before the root filesystem is mounted is out of scope.
 
-**Mouse debouncing, profiles, the heatmap and the tray app are not ported.**
-This port is the keyboard filter. With the default settings the G915's mouse,
-consumer-control and system-control interfaces are never grabbed.
+**The heatmap is empty.** It reads the once-a-minute summaries, so the service
+must be at `log_level = info` or `debug` and must have filtered something. Check
+`journalctl -u g915fix -n 20`; after changing the config, restart the service.
+
+**Mouse debouncing, profiles, game auto-switching, the update checker and the
+tray app are not ported.** The heatmap is ported as `tools/g915heatmap.py`. With
+the default settings the G915's mouse, consumer-control and system-control
+interfaces are never grabbed.
 
 ## Tests
 
@@ -308,6 +356,8 @@ make test
   state machine.
 - `keynames_tests` and `config_tests` pin the key-name aliases (`Ctrl`, `Back`,
   `SPACE`/`KEY_SPACE`/`57`) and every configuration setting.
+- `heatmap_tests` pin the journal parser, the Linux-to-photo key mapping and the
+  HTML renderer.
 - `proxy_test` creates a synthetic G915 keyboard with `uinput`, runs the real
   daemon against it, and checks the forwarded stream for chatter suppression,
   clean taps, CapsLock exclusion, LED mirroring and `BlockRelease` timing. It

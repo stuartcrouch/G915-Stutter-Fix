@@ -424,3 +424,7 @@ macos/dist/
 
 # Linux daemon build artifacts
 linux/build/
+
+# Linux heatmap reports
+g915fix-heatmap.html
+linux/g915fix-heatmap.html
