@@ -36,7 +36,7 @@
 #include "keynames.h"
 #include "log.h"
 
-#define G915FIX_VERSION "1.2.1"
+#define G915FIX_VERSION "1.3.0"
 #define ORIGINAL_VERSION "3.4.0"
 
 #define MAX_PROXIES 8
@@ -52,6 +52,7 @@
 #define RETRY_LOG_INTERVAL_NS (30ULL * 1000ULL * 1000ULL * 1000ULL)
 #define STATS_WRITE_INTERVAL_NS (200ULL * 1000ULL * 1000ULL)
 #define STATS_HEARTBEAT_NS (5ULL * 1000ULL * 1000ULL * 1000ULL)
+#define GAME_SCAN_INTERVAL_NS (2ULL * 1000ULL * 1000ULL * 1000ULL)
 
 typedef struct {
     struct input_event events[MAX_DEFERRED_EVENTS];
@@ -105,6 +106,12 @@ typedef struct {
     uint64_t next_stats_write_ns;
     uint64_t next_stats_heartbeat_ns;
 
+    // Game detection: while a matching process exists, use cfg.game_mode
+    // instead of cfg.mode.
+    bool game_active;
+    const char *game_match;
+    uint64_t next_game_scan_ns;
+
     uint64_t last_retry_log_ns;
     char last_retry_path[PATH_MAX];
     int last_retry_errno;
@@ -126,6 +133,12 @@ typedef struct {
 
     const char *stats_file;
     bool stats_file_set;
+
+    const char *game_processes[8];
+    size_t game_process_count;
+
+    const char *game_mode;
+    bool game_mode_set;
 
     const char *devices[MAX_CLI_DEVICES];
     size_t device_count;
@@ -592,6 +605,178 @@ static void emit_deferred_release(proxy *p, uint16_t code)
                 keycode_name(code) != NULL ? keycode_name(code) : "?");
     }
     deferred_clear(p, code);
+}
+
+static void proxy_flush_deferred(proxy *p)
+{
+    for (size_t code = 0; code < FILTER_KEY_COUNT; code++) {
+        if (p->deferred[code].length > 0) {
+            emit_deferred_release(p, (uint16_t)code);
+        }
+    }
+}
+
+static size_t collect_ancestors(pid_t *out, size_t max)
+{
+    size_t count = 0;
+    pid_t pid = getppid();
+    while (pid > 1 && count < max) {
+        out[count++] = pid;
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%ld/status", (long)pid);
+        FILE *file = fopen(path, "r");
+        if (file == NULL) {
+            break;
+        }
+        pid_t parent = 0;
+        char line[256];
+        while (fgets(line, sizeof(line), file) != NULL) {
+            if (strncmp(line, "PPid:", 5) == 0) {
+                parent = (pid_t)strtol(line + 5, NULL, 10);
+                break;
+            }
+        }
+        fclose(file);
+        if (parent <= 1 || parent == pid) {
+            break;
+        }
+        pid = parent;
+    }
+    return count;
+}
+
+static bool read_proc_file(const char *path, char *buffer, size_t size,
+                           ssize_t *length)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    ssize_t count = read(fd, buffer, size - 1);
+    close(fd);
+    if (count <= 0) {
+        return false;
+    }
+    buffer[count] = '\0';
+    if (length != NULL) {
+        *length = count;
+    }
+    return true;
+}
+
+static bool process_matches_token(pid_t pid, const char *token)
+{
+    char path[64];
+    char buffer[4096];
+
+    snprintf(path, sizeof(path), "/proc/%ld/comm", (long)pid);
+    if (read_proc_file(path, buffer, sizeof(buffer), NULL) &&
+        strcasestr(buffer, token) != NULL) {
+        return true;
+    }
+
+    snprintf(path, sizeof(path), "/proc/%ld/cmdline", (long)pid);
+    ssize_t length = 0;
+    if (read_proc_file(path, buffer, sizeof(buffer), &length)) {
+        // The daemon's own command line can contain the --game-process value;
+        // callers skip self and ancestors, so joining argv here is safe and
+        // catches Wine/Proton processes whose argv[0] is the wrapper.
+        for (ssize_t i = 0; i < length; i++) {
+            if (buffer[i] == '\0') {
+                buffer[i] = ' ';
+            }
+        }
+        if (strcasestr(buffer, token) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool game_is_running(const config *cfg, const char **matched)
+{
+    if (cfg->game_process_count == 0) {
+        return false;
+    }
+
+    pid_t ancestors[16];
+    size_t ancestor_count = collect_ancestors(ancestors, 16);
+    pid_t self = getpid();
+
+    DIR *dir = opendir("/proc");
+    if (dir == NULL) {
+        return false;
+    }
+
+    bool found = false;
+    struct dirent *entry;
+    while (!found && (entry = readdir(dir)) != NULL) {
+        char *end = NULL;
+        long value = strtol(entry->d_name, &end, 10);
+        if (entry->d_name[0] == '\0' || end == entry->d_name || *end != '\0' ||
+            value <= 1) {
+            continue;
+        }
+        pid_t pid = (pid_t)value;
+        if (pid == self) {
+            continue;
+        }
+        bool ancestor = false;
+        for (size_t i = 0; i < ancestor_count; i++) {
+            if (ancestors[i] == pid) {
+                ancestor = true;
+                break;
+            }
+        }
+        if (ancestor) {
+            continue;
+        }
+
+        for (size_t i = 0; i < cfg->game_process_count; i++) {
+            if (process_matches_token(pid, cfg->game_processes[i])) {
+                if (matched != NULL) {
+                    *matched = cfg->game_processes[i];
+                }
+                found = true;
+                break;
+            }
+        }
+    }
+
+    closedir(dir);
+    return found;
+}
+
+static void update_game_state(runtime *rt, bool initial)
+{
+    if (rt->cfg.game_process_count == 0) {
+        return;
+    }
+
+    const char *match = NULL;
+    bool running = game_is_running(&rt->cfg, &match);
+    if (!initial && running == rt->game_active &&
+        (!running || match == rt->game_match)) {
+        return;
+    }
+
+    bool was_active = rt->game_active;
+    rt->game_active = running;
+    rt->game_match = running ? match : NULL;
+    filter_mode target = running ? rt->cfg.game_mode : rt->cfg.mode;
+
+    for (size_t i = 0; i < rt->proxy_count; i++) {
+        proxy_flush_deferred(&rt->proxies[i]);
+        filter_set_mode(rt->proxies[i].flt, target);
+    }
+
+    if (running) {
+        log_msg(LOG_INFO, "game detected (%s): filter mode -> %s",
+                match != NULL ? match : "?", config_mode_name(target));
+    } else if (was_active) {
+        log_msg(LOG_INFO, "game exited: filter mode -> %s",
+                config_mode_name(target));
+    }
 }
 
 static void expire_deferred(proxy *p, uint64_t now)
@@ -1162,6 +1347,9 @@ static enum create_result create_proxy(runtime *rt, const char *path, int *error
         return CREATE_FAIL;
     }
     apply_filter_config(p->flt, &rt->cfg);
+    if (rt->game_active) {
+        filter_set_mode(p->flt, rt->cfg.game_mode);
+    }
 
     p->next_led_poll_ns = now_ns();
     sync_held_keys(p);
@@ -1617,6 +1805,8 @@ static void print_usage(FILE *stream)
             "  --exclude LIST       comma-separated keys never filtered\n"
             "  --stats-file PATH    live heatmap stats file (default: off; auto = tmpfs)\n"
             "  --no-stats           do not write the live stats file (the default)\n"
+            "  --game-process LIST  switch mode while a matching process runs (comma-separated)\n"
+            "  --game-mode MODE     mode during a game: off (default), release, repress\n"
             "  --burst-bypass       pass machine-speed bursts (YubiKey and similar)\n"
             "  --led, --no-led      mirror CapsLock/NumLock LEDs (default: on)\n"
             "  --any-keyboard       also attach matching devices without a space bar\n"
@@ -1646,6 +1836,8 @@ static bool parse_cli(int argc, char **argv, cli_options *cli)
         OPT_EXCLUDE,
         OPT_STATS_FILE,
         OPT_NO_STATS,
+        OPT_GAME_PROCESS,
+        OPT_GAME_MODE,
         OPT_BURST,
         OPT_LED,
         OPT_NO_LED,
@@ -1667,6 +1859,8 @@ static bool parse_cli(int argc, char **argv, cli_options *cli)
         {"exclude", required_argument, NULL, OPT_EXCLUDE},
         {"stats-file", required_argument, NULL, OPT_STATS_FILE},
         {"no-stats", no_argument, NULL, OPT_NO_STATS},
+        {"game-process", required_argument, NULL, OPT_GAME_PROCESS},
+        {"game-mode", required_argument, NULL, OPT_GAME_MODE},
         {"burst-bypass", no_argument, NULL, OPT_BURST},
         {"led", no_argument, NULL, OPT_LED},
         {"no-led", no_argument, NULL, OPT_NO_LED},
@@ -1724,6 +1918,15 @@ static bool parse_cli(int argc, char **argv, cli_options *cli)
         case OPT_NO_STATS:
             cli->stats_file = "none";
             cli->stats_file_set = true;
+            break;
+        case OPT_GAME_PROCESS:
+            if (cli->game_process_count < 8) {
+                cli->game_processes[cli->game_process_count++] = optarg;
+            }
+            break;
+        case OPT_GAME_MODE:
+            cli->game_mode = optarg;
+            cli->game_mode_set = true;
             break;
         case OPT_BURST:
             cli->burst_bypass = true;
@@ -1819,6 +2022,15 @@ static void apply_cli_overrides(runtime *rt, const cli_options *cli)
     if (cli->stats_file_set) {
         config_set_stats_file(cfg, cli->stats_file);
     }
+    for (size_t i = 0; i < cli->game_process_count; i++) {
+        config_add_game_process_list(cfg, cli->game_processes[i]);
+    }
+    if (cli->game_mode_set) {
+        if (!config_parse_mode(cli->game_mode, &cfg->game_mode)) {
+            log_msg(LOG_WARN, "unknown game mode '%s'; keeping %s", cli->game_mode,
+                    config_mode_name(cfg->game_mode));
+        }
+    }
     for (size_t i = 0; i < cli->device_count; i++) {
         config_add_device(cfg, cli->devices[i]);
     }
@@ -1869,6 +2081,10 @@ static uint64_t next_wakeup(runtime *rt, uint64_t now)
             wake = rt->next_stats_heartbeat_ns;
         }
     }
+    if (rt->cfg.game_process_count > 0 && rt->next_game_scan_ns > 0 &&
+        rt->next_game_scan_ns < wake) {
+        wake = rt->next_game_scan_ns;
+    }
 
     for (size_t i = 0; i < rt->proxy_count; i++) {
         uint64_t deadline;
@@ -1895,6 +2111,12 @@ static int run_daemon(runtime *rt)
             rt->cfg.led_sync ? "on" : "off");
 
     start_stats(rt);
+    if (rt->cfg.game_process_count > 0) {
+        log_msg(LOG_INFO, "game detection: %zu process name(s), game mode=%s",
+                rt->cfg.game_process_count, config_mode_name(rt->cfg.game_mode));
+        update_game_state(rt, true);
+        rt->next_game_scan_ns = now_ns() + GAME_SCAN_INTERVAL_NS;
+    }
     rt->next_scan_ns = now_ns();
     rt->next_summary_ns = now_ns() + SUMMARY_INTERVAL_NS;
 
@@ -1905,6 +2127,10 @@ static int run_daemon(runtime *rt)
             scan_devices(rt);
             rt->next_scan_ns = now + (rt->proxy_count > 0 ? SCAN_INTERVAL_NS
                                                           : IDLE_SCAN_INTERVAL_NS);
+        }
+        if (rt->cfg.game_process_count > 0 && now >= rt->next_game_scan_ns) {
+            update_game_state(rt, false);
+            rt->next_game_scan_ns = now + GAME_SCAN_INTERVAL_NS;
         }
 
         struct pollfd fds[MAX_PROXIES];

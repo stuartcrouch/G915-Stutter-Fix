@@ -52,6 +52,8 @@ int main(void)
         "threshold.SPACE = 60\n"
         "threshold.Mouse = 33\n"
         "burst_bypass = true\n"
+        "game_processes = ZZTEST_GAME, FortniteClient-Win64-Shipping\n"
+        "game_mode = release\n"
         "stats_file = auto\n"
         "led_sync = false\n"
         "keyboard_only = false\n"
@@ -81,6 +83,10 @@ int main(void)
     CHECK(strcmp(cfg.thresholds[1].token, "Mouse") == 0);
     CHECK(cfg.thresholds[1].ms == 33.0);
     CHECK(cfg.burst_bypass);
+    CHECK(cfg.game_process_count == 2);
+    CHECK(strcmp(cfg.game_processes[0], "ZZTEST_GAME") == 0);
+    CHECK(strcmp(cfg.game_processes[1], "FortniteClient-Win64-Shipping") == 0);
+    CHECK(cfg.game_mode == FILTER_MODE_RELEASE);
     CHECK(strcmp(cfg.stats_file, "auto") == 0);
     CHECK(!cfg.led_sync);
     CHECK(!cfg.keyboard_only);
@@ -93,6 +99,8 @@ int main(void)
     config_init(&cfg);
     CHECK(config_load(&cfg, "/tmp/g915fix-does-not-exist", false));
     CHECK(cfg.exclude_count == 2);
+    CHECK(cfg.game_process_count == 0);
+    CHECK(cfg.game_mode == FILTER_MODE_OFF);
     CHECK(strcmp(cfg.stats_file, "none") == 0);
     config_free(&cfg);
 

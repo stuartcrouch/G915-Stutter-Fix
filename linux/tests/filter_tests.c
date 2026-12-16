@@ -229,6 +229,38 @@ static void test_expire_multiple_and_buffer_limit(void)
     filter_destroy(f);
 }
 
+static void test_off_mode_passes_everything(void)
+{
+    filter *f = filter_create(FILTER_MODE_OFF, 28.0);
+    CHECK(press(f, KEY_SPACE, 1000).action == FILTER_PASS);
+    CHECK(release(f, KEY_SPACE, 1004).action == FILTER_PASS);
+    CHECK(press(f, KEY_SPACE, 1008).action == FILTER_PASS); // not swallowed
+    CHECK(release(f, KEY_SPACE, 1012).action == FILTER_PASS);
+    filter_destroy(f);
+}
+
+static void test_set_mode_resets_state(void)
+{
+    filter *f = filter_create(FILTER_MODE_RELEASE, 28.0);
+    CHECK(press(f, KEY_SPACE, 1000).action == FILTER_PASS);
+    CHECK(release(f, KEY_SPACE, 1005).action == FILTER_DEFER_UP);
+
+    // Switching modes must drop a pending deferred release and start clean.
+    filter_set_mode(f, FILTER_MODE_OFF);
+    uint64_t deadline;
+    CHECK(!filter_next_deadline(f, &deadline));
+    CHECK(press(f, KEY_SPACE, 1008).action == FILTER_PASS);
+    CHECK(release(f, KEY_SPACE, 1012).action == FILTER_PASS);
+    CHECK(press(f, KEY_SPACE, 1016).action == FILTER_PASS); // off: no swallow
+
+    filter_set_mode(f, FILTER_MODE_REPRESS);
+    CHECK(press(f, KEY_SPACE, 1100).action == FILTER_PASS);
+    CHECK(release(f, KEY_SPACE, 1104).action == FILTER_PASS);
+    CHECK(press(f, KEY_SPACE, 1108).action == FILTER_DROP);
+
+    filter_destroy(f);
+}
+
 static void test_reset(void)
 {
     filter *f = filter_create(FILTER_MODE_RELEASE, 28.0);
@@ -256,6 +288,8 @@ int main(void)
     test_release_repeat_cancels_pending();
     test_release_burst_bypass();
     test_expire_multiple_and_buffer_limit();
+    test_off_mode_passes_everything();
+    test_set_mode_resets_state();
     test_reset();
 
     if (failures != 0) {

@@ -150,6 +150,15 @@ void filter_set_pressed(filter *f, uint16_t code, bool pressed)
     }
 }
 
+void filter_set_mode(filter *f, filter_mode mode)
+{
+    if (f->mode == mode) {
+        return;
+    }
+    f->mode = mode;
+    filter_reset(f);
+}
+
 filter_mode filter_mode_of(const filter *f)
 {
     return f->mode;
@@ -296,6 +305,26 @@ filter_result filter_key(filter *f, uint16_t code, int value, uint64_t now_ns)
 
     if (code >= FILTER_KEY_COUNT) {
         return pass;
+    }
+
+    if (f->mode == FILTER_MODE_OFF) {
+        // Pass-through used while a game is running. Keep the state coherent
+        // so a later switch back does not see stale presses.
+        filter_result r = make_result(FILTER_PASS);
+        if (value == 1) {
+            f->is_pressed[code] = true;
+            f->swallow_next_up[code] = false;
+        } else if (value == 0) {
+            if (f->pending_up[code]) {
+                cancel_pending(f, code);
+                r.cancelled_pending = true;
+            }
+            f->is_pressed[code] = false;
+            f->last_up_ns[code] = now_ns;
+        } else if (value == 2) {
+            f->is_pressed[code] = true;
+        }
+        return r;
     }
 
     // Track the input rate for every key, including excluded ones, so the

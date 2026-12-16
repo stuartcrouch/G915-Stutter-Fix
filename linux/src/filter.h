@@ -16,7 +16,8 @@
 
 typedef enum {
     FILTER_MODE_REPRESS = 0, // BlockRepress: drop the spurious re-press
-    FILTER_MODE_RELEASE = 1  // BlockRelease: withhold the spurious release
+    FILTER_MODE_RELEASE = 1, // BlockRelease: withhold the spurious release
+    FILTER_MODE_OFF = 2      // pass everything through (used for game detection)
 } filter_mode;
 
 typedef enum {
@@ -41,6 +42,7 @@ void filter_set_threshold(filter *f, uint16_t code, double threshold_ms);
 void filter_set_excluded(filter *f, uint16_t code, bool excluded);
 void filter_set_burst_bypass(filter *f, bool enabled);
 void filter_set_pressed(filter *f, uint16_t code, bool pressed);
+void filter_set_mode(filter *f, filter_mode mode);
 
 filter_mode filter_mode_of(const filter *f);
 double filter_threshold_ms(const filter *f, uint16_t code);

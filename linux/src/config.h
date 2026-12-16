@@ -42,6 +42,13 @@ typedef struct {
     bool led_sync;
     bool keyboard_only;
     log_level level;
+
+    // Optional game detection: while any process whose comm or command line
+    // contains one of these (case-insensitive) is running, use game_mode
+    // instead of mode. Empty = detection off.
+    char **game_processes;
+    size_t game_process_count;
+    filter_mode game_mode;
 } config;
 
 void config_init(config *c);
@@ -55,6 +62,7 @@ void config_set_match(config *c, const char *value);
 void config_set_stats_file(config *c, const char *value);
 void config_add_device(config *c, const char *value);
 void config_add_exclude_list(config *c, const char *value);
+void config_add_game_process_list(config *c, const char *value);
 void config_add_threshold(config *c, const char *token, double ms);
 bool config_parse_mode(const char *value, filter_mode *mode);
 const char *config_mode_name(filter_mode mode);

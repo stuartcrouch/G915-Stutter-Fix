@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -370,6 +371,29 @@ static pid_t start_daemon(const char *binary, const char *mode, const char *log_
     _exit(127);
 }
 
+static pid_t start_daemon_game(const char *binary, const char *device,
+                               const char *log_path, const char *stats_path,
+                               const char *game_process, const char *game_mode)
+{
+    pid_t pid = fork();
+    if (pid != 0) {
+        return pid;
+    }
+
+    int log = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (log >= 0) {
+        dup2(log, STDOUT_FILENO);
+        dup2(log, STDERR_FILENO);
+        close(log);
+    }
+
+    execl(binary, binary, "--config", "/dev/null", "--device", device,
+          "--stats-file", stats_path, "--mode", "repress", "--threshold", "50",
+          "--game-process", game_process, "--game-mode", game_mode, "--debug",
+          (char *)NULL);
+    _exit(127);
+}
+
 static int stop_daemon(pid_t pid)
 {
     if (pid <= 0) {
@@ -482,8 +506,10 @@ int main(int argc, char **argv)
     char repress_stats[PATH_MAX] = "";
     char release_stats[PATH_MAX] = "";
     char match_stats[PATH_MAX] = "";
+    char game_stats[PATH_MAX] = "";
     int proxy_fd = -1;
     pid_t daemon_pid = -1;
+    pid_t game_pid = -1;
     int result = 1;
     int status = 0;
     bool skipped = false;
@@ -494,9 +520,12 @@ int main(int argc, char **argv)
              "/tmp/g915fix-proxy-%d-release.json", (int)getpid());
     snprintf(match_stats, sizeof(match_stats),
              "/tmp/g915fix-proxy-%d-match.json", (int)getpid());
+    snprintf(game_stats, sizeof(game_stats),
+             "/tmp/g915fix-proxy-%d-game.json", (int)getpid());
     unlink(repress_stats);
     unlink(release_stats);
     unlink(match_stats);
+    unlink(game_stats);
 
     source_event = create_source_keyboard(TEST_NAME, TEST_PHYS, source_event_path,
                                           sizeof(source_event_path), &source_uinput);
@@ -772,6 +801,81 @@ int main(int argc, char **argv)
     daemon_pid = -1;
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
           "name-matching daemon did not exit cleanly (status 0x%x)", status);
+    close(proxy_fd);
+    proxy_fd = -1;
+
+    if (!wait_for_proxy_gone(proxy_path, 2000)) {
+        fail("the name-matching virtual keyboard did not disappear after shutdown");
+        print_log(log_path);
+        goto cleanup;
+    }
+
+    /* ------------------------------------------------------ game detect -- */
+    // A fake "game" process (argv[0] contains the configured token) makes the
+    // daemon switch to game_mode=off: the same chatter must then pass through
+    // untouched. Once the process exits, the base repress mode returns.
+    game_pid = fork();
+    if (game_pid == 0) {
+        (void)prctl(PR_SET_NAME, "ZZTEST_FORTNITE", 0, 0, 0);
+        for (;;) {
+            pause();
+        }
+    }
+    sleep_ms(150);
+
+    daemon_pid = start_daemon_game(binary, source_event_path, log_path, game_stats,
+                                   "ZZTEST_FORTNITE", "off");
+    if (daemon_pid < 0) {
+        fail("fork failed");
+        goto cleanup;
+    }
+
+    proxy_fd = wait_for_proxy(TEST_NAME, proxy_path, sizeof(proxy_path), 4000);
+    if (proxy_fd < 0) {
+        fail("the game-detecting daemon never created its virtual keyboard");
+        print_log(log_path);
+        goto cleanup;
+    }
+    printf("proxy_test: game-mode proxy %s\n", proxy_path);
+    drain(proxy_fd, 100, &cap);
+
+    capture_reset(&cap);
+    emit_key(source_uinput, KEY_SPACE, 1);
+    sleep_ms(4);
+    emit_key(source_uinput, KEY_SPACE, 0);
+    sleep_ms(4);
+    emit_key(source_uinput, KEY_SPACE, 1);
+    sleep_ms(60);
+    emit_key(source_uinput, KEY_SPACE, 0);
+    drain(proxy_fd, 400, &cap);
+    dump_capture("game mode off chatter", &cap);
+    CHECK(cap.key_count == 4,
+          "game mode off: expected all 4 key events to pass, got %d",
+          cap.key_count);
+
+    kill(game_pid, SIGTERM);
+    waitpid(game_pid, &status, 0);
+    game_pid = -1;
+    sleep_ms(2400); // next 2 s /proc scan restores the base mode
+
+    capture_reset(&cap);
+    emit_key(source_uinput, KEY_SPACE, 1);
+    sleep_ms(4);
+    emit_key(source_uinput, KEY_SPACE, 0);
+    sleep_ms(4);
+    emit_key(source_uinput, KEY_SPACE, 1);
+    sleep_ms(60);
+    emit_key(source_uinput, KEY_SPACE, 0);
+    drain(proxy_fd, 400, &cap);
+    dump_capture("base mode restored", &cap);
+    CHECK(cap.key_count == 2,
+          "after the game exited: expected 2 key events, got %d",
+          cap.key_count);
+
+    status = stop_daemon(daemon_pid);
+    daemon_pid = -1;
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "game-detecting daemon did not exit cleanly (status 0x%x)", status);
 
     result = failures == 0 ? 0 : 1;
 
@@ -781,6 +885,11 @@ cleanup:
         if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
             print_log(log_path);
         }
+    }
+    if (game_pid > 0) {
+        kill(game_pid, SIGTERM);
+        waitpid(game_pid, &status, 0);
+        game_pid = -1;
     }
     if (proxy_fd >= 0) {
         (void)ioctl(proxy_fd, EVIOCGRAB, 0);

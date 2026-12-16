@@ -17,7 +17,7 @@ directly, and raw-input games.
 No drivers, no firmware flashing, no kernel patch. Stopping the daemon releases
 the physical keyboard immediately and leaves the system exactly as it was.
 
-> **Version 1.2.1**, Linux (evdev + uinput) · C11 daemon, no runtime
+> **Version 1.3.0**, Linux (evdev + uinput) · C11 daemon, no runtime
 > dependencies · optional Python 3 heatmap · MIT licensed · fully offline.
 >
 > Linux fork landing page: [`../README.md`](../README.md). Upstream Windows/macOS
@@ -183,6 +183,8 @@ Every setting has a command-line override; `./build/g915fix --help` lists them.
 | `keyboard_only` | `true` | Name-matched devices need a space bar before they are attached. |
 | `log_level` | `info` | `error`, `warn`, `info` or `debug`. |
 | `stats_file` | `none` | Live dashboard stats: `none` (off), `auto` (tmpfs runtime path), or a path. |
+| `game_processes` | *(empty)* | Process-name substrings (comma-separated) that trigger `game_mode` while running. |
+| `game_mode` | `off` | Mode while a game process is detected: `off`, `release` or `repress`. |
 
 Key names are the Linux `input-event-codes` names, case-insensitive, with or
 without the `KEY_` prefix: `SPACE`, `KEY_SPACE`, `LEFTCTRL`, `F1`, `BTN_LEFT`,
@@ -196,8 +198,32 @@ and the Windows spellings `Back` and `Return` are accepted.
 - **Held keys break** (`Ctrl` lets go mid-shortcut, a game character stops
   moving, held Space stutters) → `release`. Every release is then delayed by up
   to `threshold_ms`, which is the cost of keeping it held through a bounce.
+- **No filtering** → `off` passes every event through.
 
 The default is `repress` because that is the everyday typing symptom.
+
+### Game detection
+
+Optional: switch mode while a game is running and restore it on exit.
+
+```ini
+game_processes = FortniteClient-Win64-Shipping
+game_mode = release
+```
+
+- `game_processes` is a comma-separated, case-insensitive list matched against
+  each process's `comm` and command line. The daemon scans `/proc` every 2
+  seconds (up to ~2 s delay on start/exit), skipping itself and its ancestors.
+- `game_mode` is `off` (pass-through, the default when a process matches),
+  `release` (no normal press swallowing, held/space protection kept) or
+  `repress` (same as `mode`).
+- Fortnite under Proton exposes the game binary as
+  `FortniteClient-Win64-Shipping.exe`; the substring above matches it. Confirm
+  with `ps -eo comm,args | grep -i fortnite`.
+- The log names the switch:
+  `game detected (...): filter mode -> BlockRelease` and
+  `game exited: filter mode -> BlockRepress`.
+- CLI: `--game-process NAME` and `--game-mode MODE`.
 
 ### Tuning the window
 
@@ -364,6 +390,11 @@ name the machine sees; match the name that `--list` reports.
 
 **Held keys still break.** Switch to `mode = release`.
 
+**Game detection does not trigger.** Check the process name/command line while
+playing (`ps -eo comm,args | grep -i fortnite`) and add a matching substring to
+`game_processes`; watch `journalctl -u g915fix -f` for the `game detected` line.
+The scan runs every 2 seconds.
+
 **Lights don't change.** Make sure `led_sync = true`; the first pass mirrors
 the clone's state (usually all off) to the physical keyboard, and the desktop
 sets CapsLock/NumLock on the clone afterwards.
@@ -388,9 +419,10 @@ the service.
 **The live dashboard says its stats are stale.** The daemon is not running (its
 5-second heartbeat stopped). Check `systemctl status g915fix`.
 
-**Mouse debouncing, profiles, game auto-switching, the update checker and the
-tray app are not ported.** The heatmap is ported as `tools/g915heatmap.py`. With
-the default settings the G915's mouse, consumer-control and system-control
+**Mouse debouncing, named profiles, the Discord game list, the update checker and
+the tray app are not ported.** The heatmap is ported as `tools/g915heatmap.py`
+and game detection is available through `game_processes` / `game_mode`. With the
+default settings the G915's mouse, consumer-control and system-control
 interfaces are never grabbed.
 
 ## Tests
@@ -407,9 +439,11 @@ make test
   HTML renderer, the live stats mapping and the live HTTP server.
 - `proxy_test` creates a synthetic G915 keyboard with `uinput`, runs the real
   daemon against it, and checks the forwarded stream for chatter suppression,
-  clean taps, CapsLock exclusion, LED mirroring and `BlockRelease` timing. It
-  also creates a second, non-matching keyboard and asserts the daemon leaves it
-  alone, which pins the name-selection rule. It grabs its own virtual device
+  clean taps, CapsLock exclusion, LED mirroring, `BlockRelease` timing, the
+  stats file and game detection (a fake process switches the filter to `off`
+  and the base mode returns when it exits). It also creates a second,
+  non-matching keyboard and asserts the daemon leaves it alone, which pins the
+  name-selection rule. It grabs its own virtual device
   first, so a test can never type into the desktop. It skips (exit 0) if
   `/dev/uinput` is unavailable, or if the user cannot open the event nodes it
   creates; run it as root or from a user in the `input` group for the full

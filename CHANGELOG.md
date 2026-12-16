@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [Linux 1.3.0] - 2026-12-16
+
+### Added
+- **Optional game detection.** `game_processes` (comma-separated, case-insensitive
+  substrings of a process's `comm` or command line) and `game_mode`
+  (`off`/`release`/`repress`) switch the filter mode while a matching process is
+  running and restore `mode` when it exits. The daemon scans `/proc` every 2
+  seconds, skipping itself and its ancestors, and logs the switch. For Fortnite
+  under Proton: `game_processes = FortniteClient-Win64-Shipping`; use
+  `game_mode = release` to stop swallowing normal presses while keeping held-key
+  and space debounce, or `game_mode = off` for raw pass-through. CLI:
+  `--game-process` and `--game-mode`.
+- `FILTER_MODE_OFF` pass-through mode, also usable as the base `mode = off`.
+- Tests for the off mode, mode switching, config parsing and an end-to-end fake
+  game process in `proxy_test`.
+
 ## [Linux 1.2.1] - 2026-12-13
 
 ### Changed

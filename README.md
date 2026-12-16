@@ -9,7 +9,7 @@ state machine, and forwards the surviving events through a `uinput` clone.
 Because it works at the evdev layer, it filters **below X11, Wayland, Proton/Wine,
 the console and raw-input games** — not just one session's user-mode input.
 
-> **Linux 1.2.1** · C11 daemon, no runtime dependencies · optional Python 3
+> **Linux 1.3.0** · C11 daemon, no runtime dependencies · optional Python 3
 > heatmap · MIT licensed · fully offline
 >
 > Fork: `stuartcrouch/G915-Stutter-Fix`, branch **`linux`** (default) ·
@@ -50,8 +50,10 @@ the fork can rebase on upstream and the port can be proposed upstream later.
 - Filters only the keyboard interface of a G915/G915X by default — not its mouse,
   consumer-control or system-control siblings.
 - Ships a systemd system service (covers the login screen), a per-user service,
-  a CLI (`--list`, `--monitor`), an optional **live heatmap dashboard** and a
-  static heatmap report with the full journal history.
+  a CLI (`--list`, `--monitor`), an optional **live heatmap dashboard**, a
+  static heatmap report with the full journal history, and optional
+  **game detection** that switches mode while Fortnite (or another process) is
+  running.
 
 ## Install
 
@@ -275,7 +277,7 @@ systemctl --user restart g915fix      # user
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `mode` | `repress` | `repress` drops the phantom re-press; `release` withholds the phantom release. |
+| `mode` | `repress` | `repress` drops the phantom re-press; `release` withholds the phantom release; `off` passes everything. |
 | `threshold_ms` | `28` | Debounce window in milliseconds. |
 | `match` | `G915` | Case-insensitive device-name substring. |
 | `device` | *(none)* | Exact device path; repeatable. When present, `match` is ignored. |
@@ -286,6 +288,8 @@ systemctl --user restart g915fix      # user
 | `keyboard_only` | `true` | Name-matched devices need a space bar before they are attached. |
 | `log_level` | `info` | `error`, `warn`, `info` or `debug`. |
 | `stats_file` | `none` | Live stats for the dashboard: `none`, `auto` (tmpfs runtime path), or a path. |
+| `game_processes` | *(empty)* | Optional process-name substrings (comma-separated) that trigger `game_mode` while running. |
+| `game_mode` | `off` | Mode used while a game process is detected: `off`, `release` or `repress`. |
 
 Key names are the Linux `input-event-codes` names, case-insensitive, with or
 without the `KEY_` prefix (`SPACE`, `KEY_SPACE`, `LEFTCTRL`, `F1`, `BTN_LEFT`,
@@ -329,6 +333,46 @@ threshold.LEFTCTRL = 12
   this layer; if a game ever fails to see keys, stop the service once to isolate
   the cause.
 
+### Detect Fortnite (or any game)
+
+The daemon can watch for a process and switch mode while it is running, then
+restore your normal mode on exit. For Fortnite under Proton:
+
+```ini
+game_processes = FortniteClient-Win64-Shipping
+game_mode = release
+```
+
+- `game_mode = release` is the gaming-safe option: it stops swallowing normal
+  presses, while still withholding phantom releases — so held movement keys and
+  the space-bar debounce keep working. Releases are delayed by up to the
+  threshold; set `threshold.W`/`A`/`S`/`D` to `12` if stops feel sticky.
+- `game_mode = off` passes everything through while the game runs. That is raw
+  input: no press swallowing, but the space-bar chatter returns in-game too.
+- `game_processes` is a comma-separated, case-insensitive list matched against
+  each process's `comm` and command line. The daemon checks `/proc` every 2
+  seconds, so a switch can take up to ~2 s. If you enable `game_processes` and
+  omit `game_mode`, it defaults to `off`.
+- CLI overrides: `--game-process NAME` and `--game-mode MODE`.
+
+While playing, confirm the process name:
+
+```bash
+ps -eo comm,args | grep -i fortnite
+```
+
+and watch the switch in the log:
+
+```bash
+journalctl -u g915fix -f
+# g915fix: info: game detected (FortniteClient-Win64-Shipping): filter mode -> BlockRelease
+# g915fix: info: game exited: filter mode -> BlockRepress
+```
+
+The upstream Windows app has profile-based game switching (profiles plus
+Discord's game list); the Linux port uses this direct process-name switch
+instead.
+
 ## How it works
 
 - The daemon takes an exclusive grab on the physical keyboard, reads its evdev
@@ -364,7 +408,7 @@ Linux state machine.
 | Login screen | Starts at Windows sign-in / macOS login, not the logon UI | System service is ordered before the display manager and covers the greeter |
 | LEDs | Left to the OS/driver | Mirrored between the clone and the physical keyboard |
 | Mouse debounce | Windows only | Not ported |
-| Profiles / game auto-switch | Windows only | Not ported |
+| Profiles / game auto-switch | Windows only (profiles + Discord game list) | Optional process-name mode switch (`game_processes` / `game_mode`); profiles not ported |
 | Update checker | Windows only | Not ported (fully offline) |
 
 The port is additive: no Windows or macOS source was modified. The upstream
@@ -373,7 +417,8 @@ README is preserved as [`README.upstream.md`](README.upstream.md).
 ### Not ported
 
 - Mouse-button debouncing.
-- Profile switching and game auto-switching.
+- Named profiles and the Discord game list. The Linux port has a focused
+  process-name switch instead (`game_processes` / `game_mode`).
 - The startup update checker.
 - The Windows tray / macOS menu-bar interface. Use `systemctl`, `journalctl`,
   `--list`, `--monitor` and the heatmap instead.
@@ -412,7 +457,7 @@ More detail: [`linux/README.md`](linux/README.md).
 
 - Fork: <https://github.com/stuartcrouch/G915-Stutter-Fix>
 - Default branch: `linux`
-- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`, `linux-v1.2.0`, `linux-v1.2.1`
+- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`, `linux-v1.2.0`, `linux-v1.2.1`, `linux-v1.3.0`
 - Upstream: <https://github.com/lucduguaysita/G915-Stutter-Fix> (`main` is the
   Windows/macOS project)
 - No upstream PR has been opened yet. The Linux port is all new files under

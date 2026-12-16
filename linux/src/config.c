@@ -118,6 +118,7 @@ void config_init(config *c)
     c->led_sync = true;
     c->keyboard_only = true;
     c->level = LOG_INFO;
+    c->game_mode = FILTER_MODE_OFF;
 
     // Same everyday exclusions as the Windows defaults.
     config_add_exclude_list(c, "Back");
@@ -136,6 +137,9 @@ void config_free(config *c)
     list_free(c->excludes, c->exclude_count);
     c->excludes = NULL;
     c->exclude_count = 0;
+    list_free(c->game_processes, c->game_process_count);
+    c->game_processes = NULL;
+    c->game_process_count = 0;
     for (size_t i = 0; i < c->threshold_count; i++) {
         free(c->thresholds[i].token);
     }
@@ -183,6 +187,22 @@ void config_add_exclude_list(config *c, const char *value)
     }
 }
 
+void config_add_game_process_list(config *c, const char *value)
+{
+    char buffer[1024];
+    snprintf(buffer, sizeof(buffer), "%s", value != NULL ? value : "");
+
+    char *saveptr = NULL;
+    for (char *token = strtok_r(buffer, ",", &saveptr); token != NULL;
+         token = strtok_r(NULL, ",", &saveptr)) {
+        trim(token);
+        if (token[0] != '\0') {
+            c->game_processes = list_append(c->game_processes, &c->game_process_count,
+                                            token);
+        }
+    }
+}
+
 void config_add_threshold(config *c, const char *token, double ms)
 {
     config_threshold *grown =
@@ -207,12 +227,23 @@ bool config_parse_mode(const char *value, filter_mode *mode)
         *mode = FILTER_MODE_RELEASE;
         return true;
     }
+    if (strcasecmp(value, "off") == 0 || strcasecmp(value, "passthrough") == 0 ||
+        strcasecmp(value, "none") == 0) {
+        *mode = FILTER_MODE_OFF;
+        return true;
+    }
     return false;
 }
 
 const char *config_mode_name(filter_mode mode)
 {
-    return mode == FILTER_MODE_RELEASE ? "BlockRelease" : "BlockRepress";
+    if (mode == FILTER_MODE_RELEASE) {
+        return "BlockRelease";
+    }
+    if (mode == FILTER_MODE_OFF) {
+        return "off";
+    }
+    return "BlockRepress";
 }
 
 static void parse_line(config *c, char *line, int number)
@@ -256,6 +287,15 @@ static void parse_line(config *c, char *line, int number)
     } else if (strcasecmp(key, "exclude") == 0 ||
                strcasecmp(key, "ExcludedKeys") == 0) {
         config_add_exclude_list(c, value);
+    } else if (strcasecmp(key, "game_processes") == 0 ||
+               strcasecmp(key, "GameProcesses") == 0) {
+        config_add_game_process_list(c, value);
+    } else if (strcasecmp(key, "game_mode") == 0 ||
+               strcasecmp(key, "GameMode") == 0) {
+        if (!config_parse_mode(value, &c->game_mode)) {
+            fprintf(stderr, "g915fix: config line %d: unknown game_mode '%s'\n",
+                    number, value);
+        }
     } else if (strncasecmp(key, "threshold.", 10) == 0) {
         double ms = 0.0;
         if (parse_double(value, &ms)) {
