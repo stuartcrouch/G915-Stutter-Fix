@@ -1,9 +1,0 @@
-# Let the active seat user open /dev/uinput for `install.sh --user` or a
-# manual run. The system service runs as root and does not need this rule.
-KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"
-
-# g915fix's virtual keyboards carry phys="g915fix/...". Give the active seat
-# user direct access to them as well: compositors normally receive them via
-# logind, but the daemon needs the event node to mirror LEDs, and this makes
-# `install.sh --user` fully functional.
-SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="g915fix/*", TAG+="uaccess"

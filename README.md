@@ -9,7 +9,7 @@ state machine, and forwards the surviving events through a `uinput` clone.
 Because it works at the evdev layer, it filters **below X11, Wayland, Proton/Wine,
 the console and raw-input games** — not just one session's user-mode input.
 
-> **Linux 1.3.0** · C11 daemon, no runtime dependencies · optional Python 3
+> **Linux 1.3.1** · C11 daemon, no runtime dependencies · optional Python 3
 > heatmap · MIT licensed · fully offline
 >
 > Fork: `stuartcrouch/G915-Stutter-Fix`, branch **`linux`** (default) ·
@@ -81,7 +81,7 @@ The installer builds the daemon and installs:
 | `/usr/local/bin/g915fix` | the daemon |
 | `/etc/g915fix.conf` | configuration (kept on upgrade) |
 | `/etc/systemd/system/g915fix.service` | starts at boot, before the display manager |
-| `/etc/udev/rules.d/99-g915fix.rules` | lets the seat user use `uinput` and open the virtual keyboards |
+| `/etc/udev/rules.d/70-g915fix.rules` | lets the seat user use `uinput` and open the virtual keyboards |
 | `/etc/modules-load.d/uinput.conf` | loads `uinput` at boot |
 | `/usr/local/share/doc/g915fix/README.md` | the full Linux documentation |
 
@@ -445,6 +445,15 @@ keyboard, add its `/dev/input/by-id/...` path as a second `device` line.
 **Only one of the system and user services should run.** The second cannot grab
 the keyboard and will only log retries.
 
+**A lighting or key-ripple plugin stops reacting when g915fix runs.** Such a
+tool is reading the physical keyboard's evdev node, which g915fix has grabbed.
+The virtual keyboard has the same name and receives the keys; make sure the
+udev rule is installed (`sudo ./install.sh`, which installs `70-g915fix.rules`
+and removes the old `99-` copy) and restart the plugin so it rescans `/dev/input`
+and opens the clone. The rule must run before `71-seat.rules` / `73-seat-late.rules`
+or the clone gets no user ACL. OpenRGB's own lighting/effects are unaffected —
+only tools that read key events from evdev are.
+
 **The keyboard disappears for a moment.** A service restart or wireless reconnect
 releases and recreates the clone; the daemon rescans every second.
 
@@ -457,7 +466,7 @@ More detail: [`linux/README.md`](linux/README.md).
 
 - Fork: <https://github.com/stuartcrouch/G915-Stutter-Fix>
 - Default branch: `linux`
-- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`, `linux-v1.2.0`, `linux-v1.2.1`, `linux-v1.3.0`
+- Tags: `linux-v1.0.0`, `linux-v1.0.1`, `linux-v1.1.0`, `linux-v1.2.0`, `linux-v1.2.1`, `linux-v1.3.0`, `linux-v1.3.1`
 - Upstream: <https://github.com/lucduguaysita/G915-Stutter-Fix> (`main` is the
   Windows/macOS project)
 - No upstream PR has been opened yet. The Linux port is all new files under

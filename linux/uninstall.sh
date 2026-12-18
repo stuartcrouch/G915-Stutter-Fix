@@ -63,6 +63,7 @@ else
     fi
 
     for path in /etc/systemd/system/g915fix.service \
+                /etc/udev/rules.d/70-g915fix.rules \
                 /etc/udev/rules.d/99-g915fix.rules \
                 /etc/modules-load.d/uinput.conf; do
         if [ -e "$path" ]; then

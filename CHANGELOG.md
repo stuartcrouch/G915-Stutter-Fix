@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [Linux 1.3.1] - 2026-12-18
+
+### Fixed
+- **The virtual keyboard now gets its user ACL.** The udev rule was installed as
+  `99-g915fix.rules`, after systemd's `71-seat.rules` (which adds the `seat` tag
+  to `uaccess` devices) and `73-seat-late.rules` (which runs the `uaccess`
+  builtin that sets the ACL). The clone ended up with the `uaccess` tag in the
+  udev database but no seat tag and no ACL for the desktop user, so tools that
+  read key events from `/dev/input` (such as a per-key lighting/ripple plugin)
+  could not open it and fell back to the grabbed physical keyboard, which
+  produced no events. The rule is now `70-g915fix.rules`, and the installer
+  removes the old `99-` copy. This does not affect OpenRGB's HID-based lighting;
+  only evdev key-event readers were blocked.
+
 ## [Linux 1.3.0] - 2026-12-16
 
 ### Added

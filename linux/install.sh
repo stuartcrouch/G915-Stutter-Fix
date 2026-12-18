@@ -90,12 +90,13 @@ if [ "$MODE" = "user" ]; then
     fi
     if [ ! -w /dev/uinput ]; then
         warn "/dev/uinput is not writable by this user."
-        warn "Install the udev rule (sudo install -m 644 99-g915fix.rules /etc/udev/rules.d/)"
+        warn "Install the udev rule (sudo install -m 644 70-g915fix.rules /etc/udev/rules.d/)"
         warn "and/or make sure the uinput module is loaded (sudo modprobe uinput)."
     fi
     warn "for LED mirroring, install the udev rule once (it also grants access to"
     warn "the virtual keyboard):"
-    warn "  sudo install -m 644 $HERE/99-g915fix.rules /etc/udev/rules.d/99-g915fix.rules"
+    warn "  sudo install -m 644 $HERE/70-g915fix.rules /etc/udev/rules.d/70-g915fix.rules"
+    warn "  sudo rm -f /etc/udev/rules.d/99-g915fix.rules"
     warn "  sudo udevadm control --reload-rules"
     echo
     echo "Note: a user service starts after you log in, so the display-manager"
@@ -116,7 +117,8 @@ else
     fi
 
     install -m 644 g915fix.service /etc/systemd/system/g915fix.service
-    install -m 644 99-g915fix.rules /etc/udev/rules.d/99-g915fix.rules
+    install -m 644 70-g915fix.rules /etc/udev/rules.d/70-g915fix.rules
+    rm -f /etc/udev/rules.d/99-g915fix.rules
     install -m 644 README.md /usr/local/share/doc/g915fix/README.md
     echo "uinput" > /etc/modules-load.d/uinput.conf
 

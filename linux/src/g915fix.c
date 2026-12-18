@@ -36,7 +36,7 @@
 #include "keynames.h"
 #include "log.h"
 
-#define G915FIX_VERSION "1.3.0"
+#define G915FIX_VERSION "1.3.1"
 #define ORIGINAL_VERSION "3.4.0"
 
 #define MAX_PROXIES 8

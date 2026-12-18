@@ -1,0 +1,15 @@
+# IMPORTANT: this file must sort before 71-seat.rules and 73-seat-late.rules.
+# 71-seat.rules adds the seat tag to uaccess-tagged devices, and 73-seat-late
+# runs the uaccess builtin that actually sets the ACL. A rule numbered 99 is
+# too late: the device gets the tag in the udev database but no seat tag or ACL,
+# so user processes (e.g. the OpenRGB G915 X ripple plugin) cannot open it.
+
+# Let the active seat user open /dev/uinput for `install.sh --user` or a
+# manual run. The system service runs as root and does not need this rule.
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"
+
+# g915fix's virtual keyboards carry phys="g915fix/...". Give the active seat
+# user direct access to them: compositors receive them via logind, but lighting
+# plugins and other tools that read the physical keyboard's event node need the
+# virtual one, and the daemon needs it for LED mirroring.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="g915fix/*", TAG+="uaccess"

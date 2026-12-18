@@ -17,7 +17,7 @@ directly, and raw-input games.
 No drivers, no firmware flashing, no kernel patch. Stopping the daemon releases
 the physical keyboard immediately and leaves the system exactly as it was.
 
-> **Version 1.3.0**, Linux (evdev + uinput) · C11 daemon, no runtime
+> **Version 1.3.1**, Linux (evdev + uinput) · C11 daemon, no runtime
 > dependencies · optional Python 3 heatmap · MIT licensed · fully offline.
 >
 > Linux fork landing page: [`../README.md`](../README.md). Upstream Windows/macOS
@@ -54,7 +54,7 @@ This builds the daemon and installs:
 | `/usr/local/bin/g915fix` | the daemon |
 | `/etc/g915fix.conf` | configuration (never overwritten on upgrade) |
 | `/etc/systemd/system/g915fix.service` | starts at boot, before the display manager |
-| `/etc/udev/rules.d/99-g915fix.rules` | lets the seat user use `uinput` and open the virtual keyboards |
+| `/etc/udev/rules.d/70-g915fix.rules` | lets the seat user use `uinput` and open the virtual keyboards |
 | `/etc/modules-load.d/uinput.conf` | loads `uinput` at boot |
 
 The service starts immediately. It covers the display-manager login screen as
@@ -410,6 +410,15 @@ initramfs, so typing before the root filesystem is mounted is out of scope.
 the service must be at `log_level = info` or `debug` and must have filtered
 something. Check `journalctl -u g915fix -n 20`; after changing the config, restart
 the service.
+
+**A lighting or key-ripple plugin stops reacting when g915fix runs.** It is
+reading the physical keyboard's event node, which g915fix has grabbed. The
+clone has the same name and receives the forwarded keys; with the udev rule
+installed, the plugin's scan opens it too. Make sure the rule is at
+`70-g915fix.rules` (reinstall `sudo ./install.sh`; it removes the old `99-`
+copy, which ran after the seat/uaccess passes and left the clone without an
+ACL) and restart the plugin so it rescans. If OpenRGB's SDK lighting still
+works, the OpenRGB config is fine — only evdev key readers are affected.
 
 **The live dashboard says it is waiting for stats.** Enable it with
 `stats_file = auto` in `/etc/g915fix.conf`, restart g915fix, and rerun
